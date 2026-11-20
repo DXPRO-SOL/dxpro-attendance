@@ -2067,10 +2067,10 @@ router.get("/hr/payroll/admin/new", requireLogin, async (req, res) => {
                         <div class="pf-field"><label>欠勤日数</label><input type="number" name="absentDays" value="0" required min="0"></div>
                         <div class="pf-field"><label>遅刻回数</label><input type="number" name="lateCount" value="0" required min="0"></div>
                         <div class="pf-field"><label>早退回数</label><input type="number" name="earlyLeaveCount" value="0" required min="0"></div>
-                        <div class="pf-field"><label>時間外（h）</label><input type="number" name="overtimeHours" value="0" required min="0"></div>
-                        <div class="pf-field"><label>深夜時間（h）</label><input type="number" name="nightHours" value="0" required min="0"></div>
-                        <div class="pf-field"><label>休日時間（h）</label><input type="number" name="holidayHours" value="0" required min="0"></div>
-                        <div class="pf-field"><label>休日深夜（h）</label><input type="number" name="holidayNightHours" value="0" required min="0"></div>
+                        <div class="pf-field"><label>時間外（h）</label><input type="number" name="overtimeHours" value="0" required min="0" step="0.5"></div>
+                        <div class="pf-field"><label>深夜時間（h）</label><input type="number" name="nightHours" value="0" required min="0" step="0.5"></div>
+                        <div class="pf-field"><label>休日時間（h）</label><input type="number" name="holidayHours" value="0" required min="0" step="0.5"></div>
+                        <div class="pf-field"><label>休日深夜（h）</label><input type="number" name="holidayNightHours" value="0" required min="0" step="0.5"></div>
                     </div>
                 </div>
 
@@ -2090,6 +2090,11 @@ router.get("/hr/payroll/admin/new", requireLogin, async (req, res) => {
                           "役職手当",
                           "家族手当",
                           "現場手当",
+                          "時間外手当",
+                          "固定残業手当",
+                          "深夜手当",
+                          "休日手当",
+                          "休日深夜手当",
                           "手当-2",
                           "手当-3",
                           "手当-4",
@@ -2102,7 +2107,7 @@ router.get("/hr/payroll/admin/new", requireLogin, async (req, res) => {
                         ]
                           .map(
                             (n) =>
-                              `<div class="pf-field"><label>${n}</label><input type="number" name="allowances[${n}]" value="0" min="0"></div>`,
+                              `<div class="pf-field"><label>${n}</label><input type="number" name="allowances[${n}]" value="0" min="0" step="any"></div>`,
                           )
                           .join("")}
                     </div>
@@ -2125,10 +2130,10 @@ router.get("/hr/payroll/admin/new", requireLogin, async (req, res) => {
                         ]
                           .map(
                             (n) =>
-                              `<div class="pf-field"><label>${n}</label><input type="number" name="deductions[${n}]" value="0" min="0"></div>`,
+                              `<div class="pf-field"><label>${n}</label><input type="number" name="deductions[${n}]" value="0" min="0" step="any"></div>`,
                           )
                           .join("")}
-                        <div class="pf-field"><label>所得税</label><input type="number" name="incomeTax" value="0" required min="0"></div>
+                        <div class="pf-field"><label>所得税</label><input type="number" name="incomeTax" value="0" required min="0" step="any"></div>
                     </div>
                 </div>
 
@@ -2198,6 +2203,11 @@ router.get("/hr/payroll/admin/edit/:slipId", requireLogin, async (req, res) => {
     "役職手当",
     "家族手当",
     "現場手当",
+    "時間外手当",
+    "固定残業手当",
+    "深夜手当",
+    "休日手当",
+    "休日深夜手当",
     "手当-2",
     "手当-3",
     "手当-4",
@@ -2251,6 +2261,20 @@ router.get("/hr/payroll/admin/edit/:slipId", requireLogin, async (req, res) => {
             <form action="/hr/payroll/admin/edit/${slip._id}" method="POST">
 
                 <div class="pf-section">
+                    <div class="pf-section-title">📅 勤怠情報</div>
+                    <div class="pf-grid">
+                        <div class="pf-field"><label>勤務日数</label><input type="number" name="workDays" value="${slip.workDays || 0}" required min="0"></div>
+                        <div class="pf-field"><label>欠勤日数</label><input type="number" name="absentDays" value="${slip.absentDays || 0}" required min="0"></div>
+                        <div class="pf-field"><label>遅刻回数</label><input type="number" name="lateCount" value="${slip.lateCount || 0}" required min="0"></div>
+                        <div class="pf-field"><label>早退回数</label><input type="number" name="earlyLeaveCount" value="${slip.earlyLeaveCount || 0}" required min="0"></div>
+                        <div class="pf-field"><label>時間外（h）</label><input type="number" name="overtimeHours" value="${slip.overtimeHours || 0}" required min="0" step="0.5"></div>
+                        <div class="pf-field"><label>深夜時間（h）</label><input type="number" name="nightHours" value="${slip.nightHours || 0}" required min="0" step="0.5"></div>
+                        <div class="pf-field"><label>休日時間（h）</label><input type="number" name="holidayHours" value="${slip.holidayHours || 0}" required min="0" step="0.5"></div>
+                        <div class="pf-field"><label>休日深夜（h）</label><input type="number" name="holidayNightHours" value="${slip.holidayNightHours || 0}" required min="0" step="0.5"></div>
+                    </div>
+                </div>
+
+                <div class="pf-section">
                     <div class="pf-section-title">💰 給与金額</div>
                     <div class="pf-grid">
                         <div class="pf-field"><label>基本給（円）</label><input type="number" name="baseSalary" value="${slip.baseSalary}" required min="0"></div>
@@ -2262,15 +2286,15 @@ router.get("/hr/payroll/admin/edit/:slipId", requireLogin, async (req, res) => {
                 <div class="pf-section">
                     <div class="pf-section-title">🎁 手当</div>
                     <div class="pf-grid">
-                        ${allowanceFields.map((n) => `<div class="pf-field"><label>${n}</label><input type="number" name="allowances[${n}]" value="${aMap[n] || 0}" min="0"></div>`).join("")}
+                        ${allowanceFields.map((n) => `<div class="pf-field"><label>${n}</label><input type="number" name="allowances[${n}]" value="${aMap[n] || 0}" min="0" step="any"></div>`).join("")}
                     </div>
                 </div>
 
                 <div class="pf-section">
                     <div class="pf-section-title">📉 控除</div>
                     <div class="pf-grid">
-                        ${deductionFields.map((n) => `<div class="pf-field"><label>${n}</label><input type="number" name="deductions[${n}]" value="${dMap[n] || 0}" min="0"></div>`).join("")}
-                        <div class="pf-field"><label>所得税</label><input type="number" name="incomeTax" value="${slip.incomeTax || 0}" min="0"></div>
+                        ${deductionFields.map((n) => `<div class="pf-field"><label>${n}</label><input type="number" name="deductions[${n}]" value="${dMap[n] || 0}" min="0" step="any"></div>`).join("")}
+                        <div class="pf-field"><label>所得税</label><input type="number" name="incomeTax" value="${slip.incomeTax || 0}" min="0" step="any"></div>
                     </div>
                 </div>
 
@@ -2329,6 +2353,18 @@ router.post(
     if (!slip) return res.status(404).send("給与明細が見つかりません");
 
     // 管理者は「locked でも修正OK」
+    slip.workDays = Number(req.body.workDays ?? slip.workDays ?? 0);
+    slip.absentDays = Number(req.body.absentDays ?? slip.absentDays ?? 0);
+    slip.lateCount = Number(req.body.lateCount ?? slip.lateCount ?? 0);
+    slip.earlyLeaveCount = Number(
+      req.body.earlyLeaveCount ?? slip.earlyLeaveCount ?? 0,
+    );
+    slip.overtimeHours = Number(req.body.overtimeHours ?? slip.overtimeHours ?? 0);
+    slip.nightHours = Number(req.body.nightHours ?? slip.nightHours ?? 0);
+    slip.holidayHours = Number(req.body.holidayHours ?? slip.holidayHours ?? 0);
+    slip.holidayNightHours = Number(
+      req.body.holidayNightHours ?? slip.holidayNightHours ?? 0,
+    );
     slip.baseSalary = Number(req.body.baseSalary || 0);
     slip.gross = Number(req.body.gross || 0);
     slip.net = Number(req.body.net || 0);
@@ -2814,6 +2850,7 @@ router.get("/hr/payroll/:id", requireLogin, async (req, res) => {
 
                       // 時間外手当などを allowances から取得
                       const overtimePay = getA("時間外手当");
+                      const fixedOvertimePay = getA("固定残業手当");
                       const nightPay = getA("深夜手当");
                       const holidayPay = getA("休日手当");
                       const holidayNightPay = getA("休日深夜手当");
@@ -3006,14 +3043,15 @@ router.get("/hr/payroll/:id", requireLogin, async (req, res) => {
                         <!-- 支給 行2ラベル -->
                         <tr class="header-row">
                             <td rowspan="2" class="section-label">支給</td>
-                            <td>時間外手当</td><td>深夜手当</td><td>休日手当</td><td>休日深夜手当</td>
+                            <td>時間外手当</td><td>固定残業手当</td><td>深夜手当</td><td>休日手当</td><td>休日深夜手当</td>
                             <td>通勤費(非課税)</td><td>通勤費(課税)</td>
                             <td>欠勤控除</td><td>遅刻控除</td><td>早退控除</td>
-                            <td colspan="4" style="background:#d0f5f5;font-weight:800;color:#005f5f">総支給額</td>
+                            <td colspan="3" style="background:#d0f5f5;font-weight:800;color:#005f5f">総支給額</td>
                         </tr>
                         <!-- 支給 行2数値 -->
                         <tr>
                             <td class="amt">${overtimePay}</td>
+                            <td class="amt">${fixedOvertimePay}</td>
                             <td class="amt">${nightPay}</td>
                             <td class="amt">${holidayPay}</td>
                             <td class="amt">${holidayNightPay}</td>
@@ -3022,7 +3060,7 @@ router.get("/hr/payroll/:id", requireLogin, async (req, res) => {
                             <td class="amt">${absentDeductFmt}</td>
                             <td class="amt">${lateDeductFmt}</td>
                             <td class="amt">${earlyDeductFmt}</td>
-                            <td colspan="4" class="total-amt" style="font-size:14px">${s.gross && s.gross > 0 ? s.gross.toLocaleString() : ""}</td>
+                            <td colspan="3" class="total-amt" style="font-size:14px">${s.gross && s.gross > 0 ? s.gross.toLocaleString() : ""}</td>
                         </tr>
 
                         <!-- ===== 控除セクション ===== -->
