@@ -11,3 +11,7 @@ services:
         value: production
       - key: PORT
         value: 10000
+    disk:
+      name: dxpro-uploads
+      mountPath: /opt/render/project/src/uploads
+      sizeGB: 1
