@@ -25,7 +25,7 @@ const { t } = require("../lib/i18n");
 const photoStorage = multer.memoryStorage();
 const photoUpload = multer({
   storage: photoStorage,
-  limits: { fileSize: 2 * 1024 * 1024 },
+  limits: { fileSize: 2 * 1024 * 1024, fieldSize: 4 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const allowed = ["image/jpeg", "image/png", "image/webp", "image/gif"];
     if (allowed.includes(file.mimetype)) cb(null, true);
@@ -370,14 +370,28 @@ router.get("/profile/edit", requireLogin, async (req, res) => {
             <div class="corp-panel" style="max-width:640px">
                 <div class="corp-panel-head">登録情報</div>
                 <div style="padding:20px 22px">
-                    <form action="/profile/edit" method="POST" enctype="multipart/form-data">
+                    <form action="/profile/edit" method="POST" enctype="multipart/form-data" id="profileEditForm">
                         <div class="corp-form-field">
                             <label>プロフィール写真</label>
-                            <div style="display:flex;align-items:center;gap:14px">
-                                <div class="corp-photo" style="width:96px;height:96px;font-size:34px">${avatarHtml(employee)}</div>
-                                <input type="file" name="photo" accept="image/jpeg,image/png,image/webp,image/gif" style="flex:1;padding:8px 10px;border:1px solid #cdd5e0;border-radius:3px;font-size:12.5px;background:#fff">
+                            <div style="display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap">
+                                <div id="cropperStage" style="display:none">
+                                    <div id="cropperFrame" style="width:200px;height:200px;border-radius:50%;overflow:hidden;border:2px solid #cdd5e0;position:relative;cursor:move;background:#f1f3f7;touch-action:none">
+                                        <img id="cropperImg" style="position:absolute;max-width:none;user-select:none;pointer-events:none" draggable="false">
+                                    </div>
+                                    <div style="display:flex;align-items:center;gap:8px;margin-top:10px">
+                                        <i class="fa-solid fa-magnifying-glass-minus" style="color:#8a94a6;font-size:12px"></i>
+                                        <input type="range" id="cropperZoom" min="100" max="300" value="100" style="flex:1">
+                                        <i class="fa-solid fa-magnifying-glass-plus" style="color:#8a94a6;font-size:12px"></i>
+                                    </div>
+                                    <div class="corp-form-hint" style="margin-top:4px">ドラッグで位置調整、スライダーで拡大/縮小できます。</div>
+                                </div>
+                                <div id="currentPhotoPreview" class="corp-photo" style="width:96px;height:96px;font-size:34px">${avatarHtml(employee)}</div>
+                                <div style="flex:1;min-width:200px">
+                                    <input type="file" id="photoFileInput" name="photo" accept="image/jpeg,image/png,image/webp,image/gif" style="width:100%;padding:8px 10px;border:1px solid #cdd5e0;border-radius:3px;font-size:12.5px;background:#fff">
+                                    <div class="corp-form-hint">JPG/PNG/WEBP/GIF、2MBまで。他の社員にもサイドバーやダッシュボードに表示されます。</div>
+                                </div>
                             </div>
-                            <div class="corp-form-hint">JPG/PNG/WEBP/GIF、5MBまで。他の社員にもサイドバーやダッシュボードに表示されます。</div>
+                            <input type="hidden" name="photoData" id="photoDataInput">
                         </div>
                         <div class="corp-form-field">
                             <label>氏名 <span class="corp-badge-locked"><i class="fa-solid fa-lock"></i> 管理者のみ変更可</span></label>
@@ -404,6 +418,120 @@ router.get("/profile/edit", requireLogin, async (req, res) => {
                 </div>
             </div>
         </div>
+        <script>
+        (function () {
+          const fileInput = document.getElementById("photoFileInput");
+          const stage = document.getElementById("cropperStage");
+          const frame = document.getElementById("cropperFrame");
+          const img = document.getElementById("cropperImg");
+          const zoom = document.getElementById("cropperZoom");
+          const dataInput = document.getElementById("photoDataInput");
+          const preview = document.getElementById("currentPhotoPreview");
+          const form = document.getElementById("profileEditForm");
+          const FRAME_SIZE = 200;
+          let naturalW = 0, naturalH = 0, baseScale = 1;
+          let scale = 1, offsetX = 0, offsetY = 0;
+          let dragging = false, lastX = 0, lastY = 0;
+
+          function applyTransform() {
+            const w = naturalW * scale, h = naturalH * scale;
+            img.style.width = w + "px";
+            img.style.height = h + "px";
+            const minX = Math.min(0, FRAME_SIZE - w);
+            const minY = Math.min(0, FRAME_SIZE - h);
+            offsetX = Math.max(minX, Math.min(0, offsetX));
+            offsetY = Math.max(minY, Math.min(0, offsetY));
+            img.style.left = offsetX + "px";
+            img.style.top = offsetY + "px";
+          }
+
+          fileInput.addEventListener("change", function () {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function (e) {
+              img.onload = function () {
+                naturalW = img.naturalWidth;
+                naturalH = img.naturalHeight;
+                baseScale = FRAME_SIZE / Math.min(naturalW, naturalH);
+                scale = baseScale;
+                offsetX = (FRAME_SIZE - naturalW * scale) / 2;
+                offsetY = (FRAME_SIZE - naturalH * scale) / 2;
+                zoom.value = 100;
+                applyTransform();
+                stage.style.display = "block";
+                updateCroppedData();
+              };
+              img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+          });
+
+          zoom.addEventListener("input", function () {
+            const factor = parseInt(zoom.value, 10) / 100;
+            const cx = FRAME_SIZE / 2, cy = FRAME_SIZE / 2;
+            const prevScale = scale;
+            scale = baseScale * factor;
+            offsetX = cx - ((cx - offsetX) / prevScale) * scale;
+            offsetY = cy - ((cy - offsetY) / prevScale) * scale;
+            applyTransform();
+            updateCroppedData();
+          });
+
+          function pointerDown(x, y) {
+            dragging = true;
+            lastX = x; lastY = y;
+          }
+          function pointerMove(x, y) {
+            if (!dragging) return;
+            offsetX += x - lastX;
+            offsetY += y - lastY;
+            lastX = x; lastY = y;
+            applyTransform();
+          }
+          function pointerUp() {
+            if (!dragging) return;
+            dragging = false;
+            updateCroppedData();
+          }
+
+          frame.addEventListener("mousedown", function (e) { pointerDown(e.clientX, e.clientY); });
+          window.addEventListener("mousemove", function (e) { pointerMove(e.clientX, e.clientY); });
+          window.addEventListener("mouseup", pointerUp);
+          frame.addEventListener("touchstart", function (e) {
+            const t = e.touches[0]; pointerDown(t.clientX, t.clientY);
+          }, { passive: true });
+          window.addEventListener("touchmove", function (e) {
+            if (!dragging) return;
+            const t = e.touches[0]; pointerMove(t.clientX, t.clientY);
+          }, { passive: true });
+          window.addEventListener("touchend", pointerUp);
+
+          function updateCroppedData() {
+            if (!naturalW) return;
+            const canvas = document.createElement("canvas");
+            const OUT = 320;
+            canvas.width = OUT;
+            canvas.height = OUT;
+            const ctx = canvas.getContext("2d");
+            const ratio = OUT / FRAME_SIZE;
+            ctx.drawImage(
+              img,
+              0, 0, naturalW, naturalH,
+              offsetX * ratio, offsetY * ratio, naturalW * scale * ratio, naturalH * scale * ratio
+            );
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+            dataInput.value = dataUrl;
+            preview.innerHTML = '<img src="' + dataUrl + '" alt="">';
+          }
+
+          form.addEventListener("submit", function () {
+            if (dataInput.value) {
+              fileInput.removeAttribute("name");
+            }
+          });
+        })();
+        </script>
     `;
   renderPage(req, res, "マイプロフィール編集", "プロフィール編集", html);
 });
@@ -420,12 +548,15 @@ router.post("/profile/edit", requireLogin, (req, res, next) => {
   try {
     const employee = await Employee.findOne({ userId: req.session.userId });
     if (!employee) return res.redirect("/dashboard");
-    const { contact, email } = req.body;
+    const { contact, email, photoData } = req.body;
     const update = {
       contact: contact || "",
       email: email || "",
     };
-    if (req.file) {
+    if (photoData && /^data:image\/(jpeg|png|webp|gif);base64,/.test(photoData)) {
+      // クライアント側で位置・サイズ調整済みのクロップ画像
+      update.photo = photoData;
+    } else if (req.file) {
       const base64 = req.file.buffer.toString("base64");
       update.photo = `data:${req.file.mimetype};base64,${base64}`;
     }
