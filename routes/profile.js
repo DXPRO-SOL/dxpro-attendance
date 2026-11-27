@@ -3,8 +3,6 @@
 // ==============================
 const router = require("express").Router();
 const moment = require("moment-timezone");
-const path = require("path");
-const fs = require("fs");
 const multer = require("multer");
 const {
   User,
@@ -22,20 +20,12 @@ const { renderPage } = require("../lib/renderPage");
 const { t } = require("../lib/i18n");
 
 // ── プロフィール写真アップロード設定 ──────────────────────
-const PHOTO_UPLOAD_DIR = path.join(__dirname, "..", "uploads", "profile-photos");
-if (!fs.existsSync(PHOTO_UPLOAD_DIR))
-  fs.mkdirSync(PHOTO_UPLOAD_DIR, { recursive: true });
-
-const photoStorage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, PHOTO_UPLOAD_DIR),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname || "").toLowerCase() || ".jpg";
-    cb(null, `${req.session.userId}-${Date.now()}${ext}`);
-  },
-});
+// 注意: Renderの無料プランはファイルシステムが永続化されない（再起動/再デプロイで消える）ため、
+// ディスクに保存せずメモリ上で受け取り、Base64としてMongoDBに保存する方式に変更。
+const photoStorage = multer.memoryStorage();
 const photoUpload = multer({
   storage: photoStorage,
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { fileSize: 2 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const allowed = ["image/jpeg", "image/png", "image/webp", "image/gif"];
     if (allowed.includes(file.mimetype)) cb(null, true);
@@ -436,7 +426,8 @@ router.post("/profile/edit", requireLogin, (req, res, next) => {
       email: email || "",
     };
     if (req.file) {
-      update.photo = `/uploads/profile-photos/${req.file.filename}`;
+      const base64 = req.file.buffer.toString("base64");
+      update.photo = `data:${req.file.mimetype};base64,${base64}`;
     }
     await Employee.findByIdAndUpdate(employee._id, { $set: update });
     // セッション上のemployee情報も更新（サイドバー等の即時反映のため）
