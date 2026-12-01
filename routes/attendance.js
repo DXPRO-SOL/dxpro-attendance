@@ -7,6 +7,7 @@ const { User, Employee, Attendance, ApprovalRequest } = require("../models");
 const { requireLogin } = require("../middleware/auth");
 const { escapeHtml } = require("../lib/helpers");
 const { buildPageShell, pageFooter } = require("../lib/renderPage");
+const { writeAuditLog } = require("../lib/auditLog");
 
 // 接続元IPアドレスを取得（Render/CloudflareのプロキシはX-Forwarded-Forを使用）
 function getClientIp(req) {
@@ -1647,6 +1648,12 @@ router.post("/checkin", requireLogin, async (req, res) => {
 
       if (isNaN(gpsLat) || isNaN(gpsLng)) {
         console.log("[GPS検証] ❌ GPS座標なし → 拒否");
+        await writeAuditLog(req, {
+          action: "checkin_failed",
+          category: "attendance",
+          result: "failure",
+          detail: "出勤打刻失敗: GPS座標が取得できませんでした",
+        });
         return res
           .status(403)
           .send("GPS位置情報が必要です。承認済み場所からのみ打刻できます。");
@@ -1676,6 +1683,12 @@ router.post("/checkin", requireLogin, async (req, res) => {
 
       if (applicableLocations.length === 0) {
         console.log("[GPS検証] ❌ 対象場所なし → 拒否");
+        await writeAuditLog(req, {
+          action: "checkin_failed",
+          category: "attendance",
+          result: "failure",
+          detail: "出勤打刻失敗: 割り当てられた承認済み打刻場所がありません",
+        });
         return res
           .status(403)
           .send(
@@ -1699,6 +1712,21 @@ router.post("/checkin", requireLogin, async (req, res) => {
 
       if (!matched) {
         console.log("[GPS検証] ❌ 範囲外 → 拒否");
+        let nearest = null,
+          minDist = Infinity;
+        for (const loc of applicableLocations) {
+          const d = haversine(gpsLat, gpsLng, loc.latitude, loc.longitude);
+          if (d < minDist) {
+            minDist = d;
+            nearest = loc;
+          }
+        }
+        await writeAuditLog(req, {
+          action: "checkin_failed",
+          category: "attendance",
+          result: "failure",
+          detail: `出勤打刻失敗: 承認済み場所の範囲外です（緯度:${gpsLat}, 経度:${gpsLng}、最寄り:${nearest ? nearest.name : "-"}、距離:${Math.round(minDist)}m）`,
+        });
         return res
           .status(403)
           .send(
@@ -1715,6 +1743,12 @@ router.post("/checkin", requireLogin, async (req, res) => {
         );
         if (!matched.allowedIps.includes(clientIp)) {
           console.log("[IP検証] ❌ 許可IP外 → 拒否");
+          await writeAuditLog(req, {
+            action: "checkin_failed",
+            category: "attendance",
+            result: "failure",
+            detail: `出勤打刻失敗: 許可されていないIPアドレスからのアクセス（場所:${matched.name}、接続IP:${clientIp}）`,
+          });
           return res
             .status(403)
             .send(
@@ -1834,6 +1868,12 @@ router.post("/checkout", requireLogin, async (req, res) => {
       const gpsLng = parseFloat(req.body.gpsLng);
 
       if (isNaN(gpsLat) || isNaN(gpsLng)) {
+        await writeAuditLog(req, {
+          action: "checkout_failed",
+          category: "attendance",
+          result: "failure",
+          detail: "退勤打刻失敗: GPS座標が取得できませんでした",
+        });
         return res
           .status(403)
           .send(
@@ -1862,6 +1902,12 @@ router.post("/checkout", requireLogin, async (req, res) => {
       );
 
       if (applicableLocations.length === 0) {
+        await writeAuditLog(req, {
+          action: "checkout_failed",
+          category: "attendance",
+          result: "failure",
+          detail: "退勤打刻失敗: 割り当てられた承認済み打刻場所がありません",
+        });
         return res
           .status(403)
           .send(
@@ -1875,6 +1921,21 @@ router.post("/checkout", requireLogin, async (req, res) => {
       );
 
       if (!matched) {
+        let nearest = null,
+          minDist = Infinity;
+        for (const loc of applicableLocations) {
+          const d = haversine(gpsLat, gpsLng, loc.latitude, loc.longitude);
+          if (d < minDist) {
+            minDist = d;
+            nearest = loc;
+          }
+        }
+        await writeAuditLog(req, {
+          action: "checkout_failed",
+          category: "attendance",
+          result: "failure",
+          detail: `退勤打刻失敗: 承認済み場所の範囲外です（緯度:${gpsLat}, 経度:${gpsLng}、最寄り:${nearest ? nearest.name : "-"}、距離:${Math.round(minDist)}m）`,
+        });
         return res
           .status(403)
           .send(
@@ -1886,6 +1947,12 @@ router.post("/checkout", requireLogin, async (req, res) => {
       if (matched.allowedIps && matched.allowedIps.length > 0) {
         const clientIp = getClientIp(req);
         if (!matched.allowedIps.includes(clientIp)) {
+          await writeAuditLog(req, {
+            action: "checkout_failed",
+            category: "attendance",
+            result: "failure",
+            detail: `退勤打刻失敗: 許可されていないIPアドレスからのアクセス（場所:${matched.name}、接続IP:${clientIp}）`,
+          });
           return res
             .status(403)
             .send(

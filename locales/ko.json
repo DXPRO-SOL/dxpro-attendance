@@ -1673,6 +1673,8 @@
     "action_reject": "반려",
     "action_export": "내보내기",
     "action_view": "조회",
+    "action_checkin_failed": "GPS/IP 출근 체크인 실패",
+    "action_checkout_failed": "GPS/IP 퇴근 체크아웃 실패",
     "result_success": "성공",
     "result_failure": "실패",
     "col_datetime": "일시",

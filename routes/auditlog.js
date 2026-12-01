@@ -50,6 +50,8 @@ router.get("/admin/audit-log", requireLogin, isAdmin, async (req, res) => {
       reject: t("audit_log.action_reject", lang),
       export: t("audit_log.action_export", lang),
       view: t("audit_log.action_view", lang),
+      checkin_failed: t("audit_log.action_checkin_failed", lang),
+      checkout_failed: t("audit_log.action_checkout_failed", lang),
     };
 
     const ACTION_COLORS = {
@@ -63,6 +65,8 @@ router.get("/admin/audit-log", requireLogin, isAdmin, async (req, res) => {
       reject: "#dc2626",
       export: "#7c3aed",
       view: "#0891b2",
+      checkin_failed: "#dc2626",
+      checkout_failed: "#dc2626",
     };
 
     const RESULT_LABELS = {
@@ -327,6 +331,8 @@ router.get(
         reject: "却下",
         export: "エクスポート",
         view: "閲覧",
+        checkin_failed: "GPS/IP出勤打刻失敗",
+        checkout_failed: "GPS/IP退勤打刻失敗",
       };
 
       const csvRows = [

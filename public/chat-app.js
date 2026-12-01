@@ -38,16 +38,19 @@
   if (MODE === "room") {
     MENTION_CANDIDATES = ROOM_MEMBERS.filter(
       (m) => String(m._id) !== String(MY_ID),
-    ).map((m) => {
-      const name = m.emp ? m.emp.name : m.username;
-      return {
-        id: m._id,
-        name,
-        searchKey: name.replace(/[\s\u3000]/g, "").toLowerCase(),
-      };
-    });
+    )
+      .map((m) => {
+        const name = (m.emp && m.emp.name) || m.username || "";
+        if (!name) return null;
+        return {
+          id: m._id,
+          name,
+          searchKey: name.replace(/[\s\u3000]/g, "").toLowerCase(),
+        };
+      })
+      .filter(Boolean);
     MENTION_CANDIDATES.push({ id: "all", name: "全員", searchKey: "全員" });
-  } else if (MODE === "dm" && TARGET_ID) {
+  } else if (MODE === "dm" && TARGET_ID && TARGET_NAME) {
     MENTION_CANDIDATES = [
       {
         id: TARGET_ID,
@@ -64,6 +67,23 @@
         .flatMap((n) => expandNameVariants(n)),
     ),
   ];
+  // 表示名（スペース無し表記含む）→ 候補オブジェクトの逆引きマップ
+  // （既存メッセージのメンション表示をロック済みチップへ変換する際に使用）
+  const MENTION_NAME_TO_CAND = {};
+  MENTION_CANDIDATES.forEach((c) => {
+    expandNameVariants(c.name).forEach((n) => {
+      MENTION_NAME_TO_CAND[n] = c;
+    });
+  });
+  if (MY_NAME) {
+    expandNameVariants(MY_NAME).forEach((n) => {
+      if (!MENTION_NAME_TO_CAND[n])
+        MENTION_NAME_TO_CAND[n] = { id: MY_ID, name: MY_NAME };
+    });
+  }
+  function findMentionCandidateByName(name) {
+    return MENTION_NAME_TO_CAND[name] || null;
+  }
 
   // アバター丸：登録写真があれば画像、なければイニシャル
   function avatarHtml(name, photo) {
@@ -196,7 +216,8 @@
   socket.on("msg_edited", ({ _id, content }) => {
     const el = document.querySelector('.sc-msg-text[data-mid="' + _id + '"]');
     if (el) {
-      el.textContent = content;
+      el.dataset.original = content;
+      el.innerHTML = renderWithStamps(content);
       // 編集済みバッジ追加
       if (
         !el.nextSibling ||
@@ -769,10 +790,37 @@
     updateMentionDropdown();
   }
 
-  // ── @メンション自動補完 ────────────────────────────────────
-  let mentionRange = null; // { node, start, query }
+  // ── @メンション自動補完（Slack/Teams 風） ──────────────────
+  // 新規投稿の入力欄・既存メッセージの編集欄のどちらでも動作するよう、
+  // 「現在フォーカス中のメンション対応入力欄」を都度判定して処理する。
+  let mentionRange = null; // { containerEl, node, start, query }
   let mentionCurrentList = [];
   let mentionActiveIndex = 0;
+
+  // メンション入力を許可する要素かどうか判定（新規投稿欄 or 編集中のメッセージ）
+  function isMentionInputEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.id === "sc-msg-input") return true;
+    if (
+      el.classList &&
+      el.classList.contains("sc-msg-text") &&
+      el.contentEditable === "true"
+    )
+      return true;
+    return false;
+  }
+
+  // フォーカス中の要素から、最も近いメンション対応入力欄を取得
+  function getActiveMentionInputEl() {
+    const sel = window.getSelection();
+    let node = sel && sel.focusNode;
+    while (node) {
+      if (node.nodeType === 1 && isMentionInputEl(node)) return node;
+      node = node.parentNode;
+    }
+    const ae = document.activeElement;
+    return isMentionInputEl(ae) ? ae : null;
+  }
 
   function getMentionDropdownEl() {
     let dd = document.getElementById("sc-mention-dd");
@@ -785,16 +833,36 @@
     return dd;
   }
 
-  function getMentionQuery() {
+  // キャレット直前の "@クエリ" をテキストノード跨ぎでも検出する
+  function getMentionQuery(containerEl) {
     const sel = window.getSelection();
-    if (!sel || !sel.rangeCount) return null;
-    const node = sel.focusNode;
-    if (!node || node.nodeType !== Node.TEXT_NODE) return null;
-    const offset = sel.focusOffset;
-    const text = node.textContent.slice(0, offset);
-    const m = text.match(/(^|\s)@([^\s@]*)$/);
+    if (!sel || !sel.rangeCount || !containerEl) return null;
+    const range = sel.getRangeAt(0);
+    if (!containerEl.contains(range.endContainer)) return null;
+    let preText;
+    try {
+      const preRange = range.cloneRange();
+      preRange.selectNodeContents(containerEl);
+      preRange.setEnd(range.endContainer, range.endOffset);
+      preText = preRange.toString();
+    } catch (e) {
+      return null;
+    }
+    const m = preText.match(/(^|[\s\u3000])@([^\s\u3000@]{0,30})$/);
     if (!m) return null;
-    return { node, start: offset - m[2].length - 1, query: m[2] };
+    // 実際の削除・置換はキャレットがあるテキストノード内で行う
+    const node = range.endContainer;
+    if (node.nodeType !== Node.TEXT_NODE) return null; // チップ直後などは次回の入力で再評価
+    const offset = range.endOffset;
+    const localText = node.textContent.slice(0, offset);
+    if (!new RegExp("@" + m[2].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$").test(localText))
+      return null;
+    return {
+      containerEl,
+      node,
+      start: offset - m[2].length - 1,
+      query: m[2],
+    };
   }
 
   function closeMentionDropdown() {
@@ -805,7 +873,12 @@
 
   function updateMentionDropdown() {
     if (!MENTION_CANDIDATES.length) return;
-    const info = getMentionQuery();
+    const inputEl = getActiveMentionInputEl();
+    if (!inputEl) {
+      closeMentionDropdown();
+      return;
+    }
+    const info = getMentionQuery(inputEl);
     if (!info) {
       closeMentionDropdown();
       return;
@@ -827,11 +900,14 @@
         (c, i) =>
           '<div class="sc-mention-item' +
           (i === 0 ? " active" : "") +
+          (c.id === "all" ? " sc-mention-item-all" : "") +
           '" data-idx="' +
           i +
-          '">' +
+          '"><span class="sc-mention-item-ava">' +
+          (c.id === "all" ? "📢" : esc((c.name || "?").charAt(0))) +
+          "</span><span>" +
           esc(c.name) +
-          "</div>",
+          "</span></div>",
       )
       .join("");
     dd.querySelectorAll(".sc-mention-item").forEach((el) => {
@@ -845,7 +921,6 @@
       const range = sel.getRangeAt(0).cloneRange();
       range.collapse(true);
       const rect = range.getClientRects()[0] || range.getBoundingClientRect();
-      const inputEl = document.getElementById("sc-msg-input");
       const inputRect = inputEl.getBoundingClientRect();
       const left = (rect && rect.left) || inputRect.left;
       const top = (rect && rect.top) || inputRect.top;
@@ -853,7 +928,14 @@
       dd.style.visibility = "hidden";
       dd.style.display = "block";
       requestAnimationFrame(() => {
-        dd.style.top = top + window.scrollY - dd.offsetHeight - 6 + "px";
+        // 画面下にはみ出る場合は入力欄の下側に表示する
+        const ddH = dd.offsetHeight;
+        let placedTop = top + window.scrollY - ddH - 6;
+        if (placedTop < window.scrollY + 4) {
+          placedTop = (rect && rect.bottom) || inputRect.bottom;
+          placedTop += window.scrollY + 6;
+        }
+        dd.style.top = placedTop + "px";
         dd.style.visibility = "visible";
       });
     } catch (e) {
@@ -871,6 +953,21 @@
     dd.querySelectorAll(".sc-mention-item").forEach((el, i) => {
       el.classList.toggle("active", i === mentionActiveIndex);
     });
+    const activeEl = dd.querySelector(".sc-mention-item.active");
+    if (activeEl && activeEl.scrollIntoView)
+      activeEl.scrollIntoView({ block: "nearest" });
+  }
+
+  // Slack/Teams のように、確定したメンションは編集不可の「チップ」として挿入する。
+  // バックスペース1回で丸ごと消え、途中編集で壊れることがない。
+  function buildMentionChip(cand) {
+    const chip = document.createElement("span");
+    chip.className = "sc-mention-chip" + (cand.id === "all" ? " sc-mention-chip-all" : "");
+    chip.contentEditable = "false";
+    chip.dataset.userId = cand.id;
+    chip.dataset.mentionName = cand.name;
+    chip.textContent = "@" + cand.name;
+    return chip;
   }
 
   function selectMention(idx) {
@@ -880,23 +977,41 @@
     }
     const cand = mentionCurrentList[idx];
     const node = mentionRange.node;
+    const containerEl = mentionRange.containerEl;
     const fullText = node.textContent;
     const before = fullText.slice(0, mentionRange.start);
     const afterCaret = fullText.slice(
       mentionRange.start + 1 + mentionRange.query.length,
     );
-    const insertText = "@" + cand.name + " ";
-    node.textContent = before + insertText + afterCaret;
+
+    const chip = buildMentionChip(cand);
+    const spaceNode = document.createTextNode("\u00A0");
+    const afterNode = document.createTextNode(afterCaret);
+    node.textContent = before;
+    const parent = node.parentNode;
+    const refNode = node.nextSibling;
+    parent.insertBefore(chip, refNode);
+    parent.insertBefore(spaceNode, refNode);
+    parent.insertBefore(afterNode, refNode);
+
     const sel = window.getSelection();
     const range = document.createRange();
-    range.setStart(node, before.length + insertText.length);
+    range.setStart(spaceNode, spaceNode.length);
     range.collapse(true);
     sel.removeAllRanges();
     sel.addRange(range);
     closeMentionDropdown();
-    const ta = document.getElementById("sc-msg-input");
-    if (ta) ta.focus();
-    onInput();
+    if (containerEl && containerEl.focus) containerEl.focus();
+    // フォーカス直後にキャレット位置を復元
+    try {
+      const sel2 = window.getSelection();
+      const range2 = document.createRange();
+      range2.setStart(spaceNode, spaceNode.length);
+      range2.collapse(true);
+      sel2.removeAllRanges();
+      sel2.addRange(range2);
+    } catch (e) {}
+    if (containerEl && containerEl.id === "sc-msg-input") onInput();
   }
 
   function handleMentionKeydown(e) {
@@ -916,19 +1031,24 @@
     }
   }
 
-  // #sc-msg-input は本スクリプトタグより後にレンダリングされるため、
-  // ロード時に要素を直接取得すると null になり得る。
+  // #sc-msg-input / 編集中の .sc-msg-text は後からDOMに現れるため、
   // document へのイベント委譲にして、DOM生成タイミングに依存しないようにする。
   (function initMentionInput() {
     document.addEventListener("keydown", (e) => {
-      if (e.target && e.target.id === "sc-msg-input") {
+      if (isMentionInputEl(e.target)) {
         handleMentionKeydown(e);
       }
     });
+    document.addEventListener(
+      "input",
+      (e) => {
+        if (isMentionInputEl(e.target)) updateMentionDropdown();
+      },
+      true,
+    );
     document.addEventListener("click", (e) => {
       const dd = document.getElementById("sc-mention-dd");
-      const ta = document.getElementById("sc-msg-input");
-      if (dd && !dd.contains(e.target) && e.target !== ta) {
+      if (dd && !dd.contains(e.target) && !isMentionInputEl(e.target)) {
         closeMentionDropdown();
       }
     });
@@ -952,6 +1072,18 @@
   }
 
   // ── メッセージ編集 ────────────────────────────────────────
+  // 既存メッセージ中の「ハイライト表示用 span.sc-mention」を、
+  // 編集中は入力欄と同じ「編集不可のメンションチップ」へ置き換える。
+  // → 編集中に文字が差し込まれてメンション表示が壊れる／消えるのを防ぐ。
+  function lockMentionsForEdit(el) {
+    el.querySelectorAll("span.sc-mention").forEach((span) => {
+      const name = span.textContent.replace(/^@/, "");
+      const cand = findMentionCandidateByName(name) || { id: "", name };
+      const chip = buildMentionChip(cand);
+      span.replaceWith(chip);
+    });
+  }
+
   function startEdit(msgId) {
     // クリックイベントのバブリングで即キャンセルされないよう遅延実行
     setTimeout(() => {
@@ -961,9 +1093,10 @@
       if (!el) return;
       if (editingMsgId) finishEdit(false); // 前の編集をキャンセル
       editingMsgId = msgId;
-      const original = el.textContent;
-      el.contentEditable = "true";
+      const original = serializeInput(el);
       el.dataset.original = original;
+      lockMentionsForEdit(el);
+      el.contentEditable = "true";
       el.focus();
       // カーソルを末尾に
       const range = document.createRange();
@@ -979,6 +1112,8 @@
   }
 
   function editKeyHandler(e) {
+    const dd = document.getElementById("sc-mention-dd");
+    if (dd && dd.style.display === "block") return; // メンション候補選択を優先
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       finishEdit(true);
@@ -997,21 +1132,24 @@
       editingMsgId = null;
       return;
     }
+    closeMentionDropdown();
     el.removeEventListener("keydown", editKeyHandler);
     el.contentEditable = "false";
     if (save) {
-      const newContent = el.textContent.trim();
+      const newContent = serializeInput(el);
       if (newContent && newContent !== el.dataset.original) {
         fetch("/api/chat/msg/" + editingMsgId, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ content: newContent }),
         });
+        // サーバーからの msg_edited イベントを待たず、即座にハイライト表示へ戻す
+        el.innerHTML = renderWithStamps(newContent);
       } else {
-        el.textContent = el.dataset.original;
+        el.innerHTML = renderWithStamps(el.dataset.original);
       }
     } else {
-      el.textContent = el.dataset.original;
+      el.innerHTML = renderWithStamps(el.dataset.original);
     }
     editingMsgId = null;
   }
@@ -1965,7 +2103,8 @@
       .join("");
   }
 
-  // contenteditable の内容をシリアライズ（img[data-stamp-url] は [stamp:URL:NAME] に変換）
+  // contenteditable の内容をシリアライズ（img[data-stamp-url] は [stamp:URL:NAME] に変換、
+  // メンションチップは "@名前" のプレーンテキストに変換）
   function serializeInput(el) {
     let result = "";
     for (const node of el.childNodes) {
@@ -1981,11 +2120,16 @@
         result += "[stamp:" + url + ":" + name + "]";
       } else if (node.nodeName === "BR") {
         result += "\n";
+      } else if (
+        node.classList &&
+        node.classList.contains("sc-mention-chip")
+      ) {
+        result += "@" + (node.dataset.mentionName || node.textContent.slice(1));
       } else {
         result += node.innerText || node.textContent || "";
       }
     }
-    return result.trim();
+    return result.replace(/\u00A0/g, " ").trim();
   }
 
   function getUserName(userId) {

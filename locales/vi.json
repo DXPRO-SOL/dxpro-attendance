@@ -1676,6 +1676,8 @@
     "action_reject": "Từ chối",
     "action_export": "Xuất",
     "action_view": "Xem",
+    "action_checkin_failed": "Chấm công vào thất bại (GPS/IP)",
+    "action_checkout_failed": "Chấm công ra thất bại (GPS/IP)",
     "result_success": "Thành công",
     "result_failure": "Thất bại",
     "col_datetime": "Thời gian",
