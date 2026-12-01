@@ -18,6 +18,7 @@ const {
   ChatRoom,
   CallSummary,
   Stamp,
+  Notification,
 } = require("../models");
 const { GridFSBucket } = require("mongodb");
 const { renderPage } = require("../lib/renderPage");
@@ -93,8 +94,12 @@ function escHtml(s) {
 }
 
 // [stamp:URL:NAME] をインライン <img> に変換（絵文字と同じインライン表示）
-function renderWithStamps(text) {
+// mentionNames が渡された場合は @名前 をハイライト表示する
+function renderWithStamps(text, mentionNames) {
   if (!text) return "";
+  const names = (mentionNames || [])
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
   const parts = text.split(/(\[stamp:[^\]]+\])/g);
   return parts
     .map(function (part) {
@@ -112,9 +117,78 @@ function renderWithStamps(text) {
           '" loading="lazy">'
         );
       }
-      return escHtml(part);
+      return escAndMention(part, names);
     })
     .join("");
+}
+
+// テキストをエスケープしつつ @名前 のメンション部分をハイライト用<span>で囲む
+function escAndMention(text, names) {
+  const escaped = escHtml(text);
+  if (!names || !names.length) return escaped;
+  const pattern = names
+    .map((n) => escHtml(n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  if (!pattern) return escaped;
+  const re = new RegExp("@(" + pattern + ")(?![\\w])", "g");
+  return escaped.replace(re, function (match, name) {
+    return '<span class="sc-mention">@' + name + "</span>";
+  });
+}
+
+// メンション候補（ユーザーID・表示名）を解決する
+async function resolveMentionCandidates(roomId, toUserId, senderId) {
+  if (roomId) {
+    const room = await ChatRoom.findById(roomId).select("members").lean();
+    if (!room) return [];
+    const memberIds = (room.members || []).filter(
+      (id) => String(id) !== String(senderId),
+    );
+    if (!memberIds.length) return [];
+    const [employees, users] = await Promise.all([
+      Employee.find({ userId: { $in: memberIds } })
+        .select("userId name")
+        .lean(),
+      User.find({ _id: { $in: memberIds } })
+        .select("username")
+        .lean(),
+    ]);
+    const empMap = {};
+    employees.forEach((e) => (empMap[String(e.userId)] = e.name));
+    const userMap = {};
+    users.forEach((u) => (userMap[String(u._id)] = u.username));
+    return memberIds
+      .map((id) => ({
+        userId: String(id),
+        name: empMap[String(id)] || userMap[String(id)] || "",
+      }))
+      .filter((c) => c.name);
+  }
+  if (toUserId) {
+    const [emp, user] = await Promise.all([
+      Employee.findOne({ userId: toUserId }).select("name").lean(),
+      User.findById(toUserId).select("username").lean(),
+    ]);
+    const name = (emp && emp.name) || (user && user.username) || "";
+    return name ? [{ userId: String(toUserId), name }] : [];
+  }
+  return [];
+}
+
+// 本文から @名前（または @全員）を抽出し、該当ユーザーIDの配列を返す
+function extractMentionedUserIds(content, candidates) {
+  if (!content || !candidates || !candidates.length) return [];
+  const sorted = [...candidates].sort((a, b) => b.name.length - a.name.length);
+  const matched = new Set();
+  for (const c of sorted) {
+    const escapedName = c.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp("@" + escapedName + "(?![\\w])");
+    if (re.test(content)) matched.add(c.userId);
+  }
+  if (/@全員(?![\w])/.test(content)) {
+    candidates.forEach((c) => matched.add(c.userId));
+  }
+  return [...matched];
 }
 
 function mimeToType(mime) {
@@ -853,6 +927,49 @@ router.post("/api/chat/send", requireLogin, async (req, res) => {
     const senderName = senderEmp
       ? senderEmp.name
       : (senderUser && senderUser.username) || "";
+
+    // @メンションの抽出・通知
+    try {
+      const mentionCandidates = await resolveMentionCandidates(
+        roomId,
+        toUserId,
+        req.session.userId,
+      );
+      const mentionedIds = extractMentionedUserIds(
+        msgData.content,
+        mentionCandidates,
+      );
+      if (mentionedIds.length) {
+        await ChatMessage.findByIdAndUpdate(msg._id, {
+          mentions: mentionedIds,
+        });
+        const link = roomId
+          ? `/chat/room/${roomId}`
+          : `/chat/${req.session.userId}`;
+        await Notification.insertMany(
+          mentionedIds.map((uid) => ({
+            userId: uid,
+            type: "chat_mention",
+            title: `${senderName}さんがあなたをメンションしました`,
+            body: (msgData.content || "").slice(0, 80),
+            link,
+            fromUserId: req.session.userId,
+            fromName: senderName,
+          })),
+        );
+        if (global.io) {
+          mentionedIds.forEach((uid) => {
+            global.io.to("u_" + String(uid)).emit("new_notification", {
+              type: "chat_mention",
+              title: `${senderName}さんがあなたをメンションしました`,
+            });
+          });
+        }
+      }
+    } catch (mentionErr) {
+      console.error("メンション通知エラー:", mentionErr.message);
+    }
+
     const payload = {
       _id: String(msg._id),
       fromUserId: String(req.session.userId),
@@ -2238,6 +2355,10 @@ function buildMessagesHtml(data) {
     });
   }
   memberNameMap[String(myId)] = myName;
+  // @メンション表示用の候補名一覧
+  const mentionNames = isRoom
+    ? [...new Set([...Object.values(memberNameMap), "全員"])].filter(Boolean)
+    : [myName, data.targetName].filter(Boolean);
 
   let html = "";
   let prevFrom = null,
@@ -2354,7 +2475,9 @@ function buildMessagesHtml(data) {
         timeStr +
         "</span></div>" +
         (m.content && m.content.trim()
-          ? '<div class="sc-msg-text">' + escHtml(m.content) + "</div>"
+          ? '<div class="sc-msg-text">' +
+            escAndMention(m.content, mentionNames) +
+            "</div>"
           : "") +
         '<div class="sc-sticker-wrap"><img class="sc-sticker-img" src="' +
         escHtml(m.stickerUrl) +
@@ -2435,7 +2558,7 @@ function buildMessagesHtml(data) {
         '<div class="sc-msg-text" data-mid="' +
         m._id +
         '">' +
-        renderWithStamps(m.content || "") +
+        renderWithStamps(m.content || "", mentionNames) +
         "</div>" +
         editedBadge +
         attachHtml +
@@ -2464,7 +2587,7 @@ function buildMessagesHtml(data) {
         '<div class="sc-msg-text" data-mid="' +
         m._id +
         '">' +
-        renderWithStamps(m.content || "") +
+        renderWithStamps(m.content || "", mentionNames) +
         "</div>" +
         editedBadge +
         attachHtml +
@@ -3006,6 +3129,11 @@ html, body { overflow: hidden !important; }
 .sc-input-box #sc-msg-input:empty::before{content:attr(data-placeholder);color:var(--c-text-muted);pointer-events:none}
 .sc-input-stamp-inline{width:32px;height:32px;object-fit:contain;vertical-align:middle;border-radius:4px;margin:0 2px;cursor:default}
 .sc-inline-stamp{width:36px;height:36px;object-fit:contain;vertical-align:middle;border-radius:4px;margin:0 2px}
+.sc-mention{color:#2563eb;font-weight:700;background:rgba(37,99,235,.09);padding:0 3px;border-radius:4px}
+.sc-mention-me{color:#b45309;background:rgba(245,158,11,.18)}
+.sc-mention-dd{position:absolute;z-index:4000;min-width:180px;max-width:260px;max-height:220px;overflow-y:auto;background:#fff;border:1px solid #d7dde6;border-radius:8px;box-shadow:0 10px 30px -8px rgba(15,23,42,.25);display:none;padding:4px}
+.sc-mention-item{padding:7px 10px;font-size:.85rem;border-radius:6px;cursor:pointer;color:#1f2937;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sc-mention-item.active,.sc-mention-item:hover{background:#eef2ff;color:#1d4ed8}
 .sc-send-btn{width:36px;height:36px;margin:5px;border-radius:var(--radius-md);border:none;background:var(--c-accent);color:#fff;cursor:pointer;font-size:.82rem;display:flex;align-items:center;justify-content:center;transition:.15s;flex-shrink:0}
 .sc-send-btn:disabled{background:#d1d5db;cursor:default}.sc-send-btn:not(:disabled):hover{background:var(--c-accent-dark);transform:scale(1.05)}
 .sc-input-hint{font-size:.67rem;color:var(--c-text-muted);text-align:right;padding-top:4px}

@@ -26,6 +26,23 @@
   const ROOM_NAME = C.roomName || "";
   let ROOM_MEMBERS = C.members || [];
 
+  // ── @メンション候補 ──────────────────────────────────────
+  let MENTION_CANDIDATES = [];
+  if (MODE === "room") {
+    MENTION_CANDIDATES = ROOM_MEMBERS.filter(
+      (m) => String(m._id) !== String(MY_ID),
+    ).map((m) => ({
+      id: m._id,
+      name: m.emp ? m.emp.name : m.username,
+    }));
+    MENTION_CANDIDATES.push({ id: "all", name: "全員" });
+  } else if (MODE === "dm" && TARGET_ID) {
+    MENTION_CANDIDATES = [{ id: TARGET_ID, name: TARGET_NAME }];
+  }
+  const MENTION_NAMES = MENTION_CANDIDATES.map((c) => c.name)
+    .concat([MY_NAME])
+    .filter(Boolean);
+
   // アバター丸：登録写真があれば画像、なければイニシャル
   function avatarHtml(name, photo) {
     if (photo) {
@@ -413,7 +430,9 @@
         timeStrS +
         "</span></div>" +
         (msg.content && msg.content.trim()
-          ? '<div class="sc-msg-text">' + esc(msg.content) + "</div>"
+          ? '<div class="sc-msg-text">' +
+            escAndMention(msg.content, MENTION_NAMES) +
+            "</div>"
           : "") +
         '<div class="sc-sticker-wrap"><img class="sc-sticker-img" src="' +
         esc(msg.stickerUrl) +
@@ -644,6 +663,7 @@
 
     if (!content && !pendingFiles.length) return;
 
+    closeMentionDropdown();
     input.innerHTML = "";
     if (sendBtn) sendBtn.disabled = true;
 
@@ -724,7 +744,167 @@
         roomId: ROOM_ID,
       });
     }
+    updateMentionDropdown();
   }
+
+  // ── @メンション自動補完 ────────────────────────────────────
+  let mentionRange = null; // { node, start, query }
+  let mentionCurrentList = [];
+  let mentionActiveIndex = 0;
+
+  function getMentionDropdownEl() {
+    let dd = document.getElementById("sc-mention-dd");
+    if (!dd) {
+      dd = document.createElement("div");
+      dd.id = "sc-mention-dd";
+      dd.className = "sc-mention-dd";
+      document.body.appendChild(dd);
+    }
+    return dd;
+  }
+
+  function getMentionQuery() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    const node = sel.focusNode;
+    if (!node || node.nodeType !== Node.TEXT_NODE) return null;
+    const offset = sel.focusOffset;
+    const text = node.textContent.slice(0, offset);
+    const m = text.match(/(^|\s)@([^\s@]*)$/);
+    if (!m) return null;
+    return { node, start: offset - m[2].length - 1, query: m[2] };
+  }
+
+  function closeMentionDropdown() {
+    const dd = document.getElementById("sc-mention-dd");
+    if (dd) dd.style.display = "none";
+    mentionRange = null;
+  }
+
+  function updateMentionDropdown() {
+    if (!MENTION_CANDIDATES.length) return;
+    const info = getMentionQuery();
+    if (!info) {
+      closeMentionDropdown();
+      return;
+    }
+    const q = info.query.toLowerCase();
+    const list = MENTION_CANDIDATES.filter((c) =>
+      c.name.toLowerCase().includes(q),
+    ).slice(0, 8);
+    if (!list.length) {
+      closeMentionDropdown();
+      return;
+    }
+    mentionCurrentList = list;
+    mentionActiveIndex = 0;
+    mentionRange = info;
+    const dd = getMentionDropdownEl();
+    dd.innerHTML = list
+      .map(
+        (c, i) =>
+          '<div class="sc-mention-item' +
+          (i === 0 ? " active" : "") +
+          '" data-idx="' +
+          i +
+          '">' +
+          esc(c.name) +
+          "</div>",
+      )
+      .join("");
+    dd.querySelectorAll(".sc-mention-item").forEach((el) => {
+      el.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        selectMention(parseInt(el.dataset.idx, 10));
+      });
+    });
+    try {
+      const sel = window.getSelection();
+      const range = sel.getRangeAt(0).cloneRange();
+      range.collapse(true);
+      const rect = range.getClientRects()[0] || range.getBoundingClientRect();
+      const inputEl = document.getElementById("sc-msg-input");
+      const inputRect = inputEl.getBoundingClientRect();
+      const left = (rect && rect.left) || inputRect.left;
+      const top = (rect && rect.top) || inputRect.top;
+      dd.style.left = left + "px";
+      dd.style.visibility = "hidden";
+      dd.style.display = "block";
+      requestAnimationFrame(() => {
+        dd.style.top = top + window.scrollY - dd.offsetHeight - 6 + "px";
+        dd.style.visibility = "visible";
+      });
+    } catch (e) {
+      dd.style.display = "none";
+    }
+  }
+
+  function moveMentionActive(delta) {
+    if (!mentionCurrentList.length) return;
+    mentionActiveIndex =
+      (mentionActiveIndex + delta + mentionCurrentList.length) %
+      mentionCurrentList.length;
+    const dd = document.getElementById("sc-mention-dd");
+    if (!dd) return;
+    dd.querySelectorAll(".sc-mention-item").forEach((el, i) => {
+      el.classList.toggle("active", i === mentionActiveIndex);
+    });
+  }
+
+  function selectMention(idx) {
+    if (!mentionRange || !mentionCurrentList[idx]) {
+      closeMentionDropdown();
+      return;
+    }
+    const cand = mentionCurrentList[idx];
+    const node = mentionRange.node;
+    const fullText = node.textContent;
+    const before = fullText.slice(0, mentionRange.start);
+    const afterCaret = fullText.slice(
+      mentionRange.start + 1 + mentionRange.query.length,
+    );
+    const insertText = "@" + cand.name + " ";
+    node.textContent = before + insertText + afterCaret;
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.setStart(node, before.length + insertText.length);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    closeMentionDropdown();
+    const ta = document.getElementById("sc-msg-input");
+    if (ta) ta.focus();
+    onInput();
+  }
+
+  function handleMentionKeydown(e) {
+    const dd = document.getElementById("sc-mention-dd");
+    if (!dd || dd.style.display !== "block") return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      moveMentionActive(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      moveMentionActive(-1);
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      selectMention(mentionActiveIndex);
+    } else if (e.key === "Escape") {
+      closeMentionDropdown();
+    }
+  }
+
+  (function initMentionInput() {
+    const ta = document.getElementById("sc-msg-input");
+    if (!ta) return;
+    ta.addEventListener("keydown", handleMentionKeydown);
+    document.addEventListener("click", (e) => {
+      const dd = document.getElementById("sc-mention-dd");
+      if (dd && !dd.contains(e.target) && e.target !== ta) {
+        closeMentionDropdown();
+      }
+    });
+  })();
 
   // ── 返信 ──────────────────────────────────────────────────
   function startReply(msgId, preview) {
@@ -1710,6 +1890,28 @@
       .replace(/"/g, "&quot;");
   }
 
+  // @名前 のメンション部分をハイライト表示するspanで囲む（esc済みテキストを返す）
+  function escAndMention(text, names) {
+    const escaped = esc(text);
+    const list = (names || []).filter(Boolean).sort((a, b) => b.length - a.length);
+    if (!list.length) return escaped;
+    const pattern = list
+      .map((n) => esc(n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("|");
+    if (!pattern) return escaped;
+    const re = new RegExp("@(" + pattern + ")(?![\\w])", "g");
+    return escaped.replace(re, function (match, name) {
+      const isMe = name === MY_NAME;
+      return (
+        '<span class="sc-mention' +
+        (isMe ? " sc-mention-me" : "") +
+        '">@' +
+        name +
+        "</span>"
+      );
+    });
+  }
+
   // [stamp:URL:NAME] をインライン <img> に変換（絵文字と同じインライン表示）
   function renderWithStamps(text) {
     if (!text) return "";
@@ -1730,7 +1932,7 @@
             '" loading="lazy">'
           );
         }
-        return esc(part);
+        return escAndMention(part, MENTION_NAMES);
       })
       .join("");
   }

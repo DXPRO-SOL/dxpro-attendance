@@ -88,6 +88,8 @@ const ChatMessageSchema = new mongoose.Schema(
       default: null,
     }, // グループ
     content: { type: String, default: "" },
+    // @メンション対象ユーザー
+    mentions: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
     // ファイル添付
     attachments: [
       {
