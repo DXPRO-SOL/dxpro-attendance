@@ -27,21 +27,43 @@
   let ROOM_MEMBERS = C.members || [];
 
   // ── @メンション候補 ──────────────────────────────────────
+  // 氏名にスペース（全角含む）が入っている場合でも「@ジョンヘソク」のような
+  // スペース無し表記で検索・ハイライトできるようにする
+  function expandNameVariants(name) {
+    const noSpace = String(name || "").replace(/[\s\u3000]/g, "");
+    return noSpace && noSpace !== name ? [name, noSpace] : [name];
+  }
+
   let MENTION_CANDIDATES = [];
   if (MODE === "room") {
     MENTION_CANDIDATES = ROOM_MEMBERS.filter(
       (m) => String(m._id) !== String(MY_ID),
-    ).map((m) => ({
-      id: m._id,
-      name: m.emp ? m.emp.name : m.username,
-    }));
-    MENTION_CANDIDATES.push({ id: "all", name: "全員" });
+    ).map((m) => {
+      const name = m.emp ? m.emp.name : m.username;
+      return {
+        id: m._id,
+        name,
+        searchKey: name.replace(/[\s\u3000]/g, "").toLowerCase(),
+      };
+    });
+    MENTION_CANDIDATES.push({ id: "all", name: "全員", searchKey: "全員" });
   } else if (MODE === "dm" && TARGET_ID) {
-    MENTION_CANDIDATES = [{ id: TARGET_ID, name: TARGET_NAME }];
+    MENTION_CANDIDATES = [
+      {
+        id: TARGET_ID,
+        name: TARGET_NAME,
+        searchKey: TARGET_NAME.replace(/[\s\u3000]/g, "").toLowerCase(),
+      },
+    ];
   }
-  const MENTION_NAMES = MENTION_CANDIDATES.map((c) => c.name)
-    .concat([MY_NAME])
-    .filter(Boolean);
+  const MENTION_NAMES = [
+    ...new Set(
+      MENTION_CANDIDATES.map((c) => c.name)
+        .concat([MY_NAME])
+        .filter(Boolean)
+        .flatMap((n) => expandNameVariants(n)),
+    ),
+  ];
 
   // アバター丸：登録写真があれば画像、なければイニシャル
   function avatarHtml(name, photo) {
@@ -788,9 +810,9 @@
       closeMentionDropdown();
       return;
     }
-    const q = info.query.toLowerCase();
+    const q = info.query.toLowerCase().replace(/[\s\u3000]/g, "");
     const list = MENTION_CANDIDATES.filter((c) =>
-      c.name.toLowerCase().includes(q),
+      (c.searchKey || c.name.toLowerCase()).includes(q),
     ).slice(0, 8);
     if (!list.length) {
       closeMentionDropdown();

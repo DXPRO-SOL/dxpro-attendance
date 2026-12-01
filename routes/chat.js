@@ -137,6 +137,13 @@ function escAndMention(text, names) {
 }
 
 // メンション候補（ユーザーID・表示名）を解決する
+// 氏名にスペース（全角含む）が入っている場合、スペース無し表記（@ジョンヘソク等）でも
+// マッチできるよう、スペース除去バージョンも候補名として追加する
+function expandNameVariants(name) {
+  const noSpace = name.replace(/[\s\u3000]/g, "");
+  return noSpace && noSpace !== name ? [name, noSpace] : [name];
+}
+
 async function resolveMentionCandidates(roomId, toUserId, senderId) {
   if (roomId) {
     const room = await ChatRoom.findById(roomId).select("members").lean();
@@ -157,20 +164,27 @@ async function resolveMentionCandidates(roomId, toUserId, senderId) {
     employees.forEach((e) => (empMap[String(e.userId)] = e.name));
     const userMap = {};
     users.forEach((u) => (userMap[String(u._id)] = u.username));
-    return memberIds
-      .map((id) => ({
-        userId: String(id),
-        name: empMap[String(id)] || userMap[String(id)] || "",
-      }))
-      .filter((c) => c.name);
+    const result = [];
+    memberIds.forEach((id) => {
+      const baseName = empMap[String(id)] || userMap[String(id)] || "";
+      if (!baseName) return;
+      expandNameVariants(baseName).forEach((n) =>
+        result.push({ userId: String(id), name: n }),
+      );
+    });
+    return result;
   }
   if (toUserId) {
     const [emp, user] = await Promise.all([
       Employee.findOne({ userId: toUserId }).select("name").lean(),
       User.findById(toUserId).select("username").lean(),
     ]);
-    const name = (emp && emp.name) || (user && user.username) || "";
-    return name ? [{ userId: String(toUserId), name }] : [];
+    const baseName = (emp && emp.name) || (user && user.username) || "";
+    if (!baseName) return [];
+    return expandNameVariants(baseName).map((n) => ({
+      userId: String(toUserId),
+      name: n,
+    }));
   }
   return [];
 }
@@ -2355,10 +2369,13 @@ function buildMessagesHtml(data) {
     });
   }
   memberNameMap[String(myId)] = myName;
-  // @メンション表示用の候補名一覧
-  const mentionNames = isRoom
+  // @メンション表示用の候補名一覧（スペース無し表記のバリアントも含める）
+  const baseNames = isRoom
     ? [...new Set([...Object.values(memberNameMap), "全員"])].filter(Boolean)
     : [myName, data.targetName].filter(Boolean);
+  const mentionNames = [
+    ...new Set(baseNames.flatMap((n) => expandNameVariants(n))),
+  ];
 
   let html = "";
   let prevFrom = null,
