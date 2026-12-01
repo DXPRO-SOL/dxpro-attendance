@@ -225,10 +225,29 @@
       updateVideoTile(peerId);
     };
 
+    // 接続未確立のまま長時間放置された場合に備えたタイムアウト
+    // （相手がすでに居なくなっている「ゴースト」参加者の場合、ICE状態は
+    //  failed にすらならず new/checking のまま固まることがあるため）
+    const _connectTimeout = setTimeout(() => {
+      if (
+        pcs[peerId] === pc &&
+        pc.connectionState !== "connected" &&
+        pc.connectionState !== "completed"
+      ) {
+        console.warn(
+          "[GroupCall] peer接続タイムアウト（応答なし）→ 削除:",
+          peerId,
+        );
+        removePeer(peerId);
+      }
+    }, 20000);
+
     // 接続状態の監視（disconnected は一時的なので削除しない）
     pc.onconnectionstatechange = () => {
       const s = pc.connectionState;
-      if (s === "failed") {
+      if (s === "connected") {
+        clearTimeout(_connectTimeout);
+      } else if (s === "failed") {
         // ICE 再起動を試みた後、十分な時間をおいても回復しなければ削除
         setTimeout(() => {
           if (
@@ -240,6 +259,7 @@
           }
         }, 12000);
       } else if (s === "closed") {
+        clearTimeout(_connectTimeout);
         removePeer(peerId);
       }
     };
@@ -947,6 +967,20 @@
     socket.emit("join_rooms", { userId: MY_ID, roomIds: [] });
     // 再接続時のみここで group_call_join を再送（初回は init() の getUserMedia 後に送る）
     if (gcHasJoined && ROOM_ID) {
+      // ソケット再接続時は、相手側が先に切断を検知して自分とのPCを破棄している
+      // 可能性があり、こちら側だけ古い/非対称な RTCPeerConnection を保持していると
+      // 再接続後も繋がらない原因になる。安全のため既存PCを全て破棄してから
+      // サーバーに再参加し、全ピアとのメッシュをクリーンに張り直す。
+      Object.keys(pcs).forEach((uid) => {
+        try {
+          pcs[uid].close();
+        } catch (_) {}
+        delete pcs[uid];
+        delete streams[uid];
+        const tile = document.getElementById("tile-" + uid);
+        if (tile) tile.remove();
+      });
+      updateGridLayout();
       socket.emit("group_call_join", {
         roomId: ROOM_ID,
         userId: MY_ID,
