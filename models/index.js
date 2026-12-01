@@ -1309,6 +1309,8 @@ const AuditLogSchema = new mongoose.Schema({
       "reject",
       "export",
       "view",
+      "checkin_failed",
+      "checkout_failed",
     ],
   },
   category: { type: String, default: "" }, // auth / attendance / leave / goals / user / hr / etc.
