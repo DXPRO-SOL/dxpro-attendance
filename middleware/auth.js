@@ -91,5 +91,15 @@ function blockTestUser(req, res, next) {
     next();
 }
 
-module.exports = { requireLogin, isAdmin, requireRole, isManagerOrAdmin, isLeaderOrAbove, blockTestUser, ROLE_LEVEL };
+// 閲覧専用管理者（readOnlyAdmin）を書き込み操作からブロック
+// 管理画面の閲覧・メニュー表示はそのまま（isAdmin判定には影響しない）、
+// POST/PUT/PATCH/DELETE 等の既存データを変更しうる操作のみ拒否する。
+function blockReadOnlyAdmin(req, res, next) {
+    if (req.session.readOnlyAdmin) {
+        return res.status(403).json({ error: 'このアカウントは閲覧専用のため、データの変更はできません' });
+    }
+    next();
+}
+
+module.exports = { requireLogin, isAdmin, requireRole, isManagerOrAdmin, isLeaderOrAbove, blockTestUser, blockReadOnlyAdmin, ROLE_LEVEL };
 

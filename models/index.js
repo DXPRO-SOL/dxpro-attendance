@@ -34,6 +34,10 @@ const UserSchema = new mongoose.Schema({
     enum: ["admin", "manager", "team_leader", "employee", "test_user"],
     default: "employee",
   },
+  // true の場合、管理画面の閲覧は通常通り可能だが、
+  // 既存データを誤って変更できないよう書き込み系操作を一律で拒否する
+  // （テスト用管理者アカウント向け）
+  readOnlyAdmin: { type: Boolean, default: false },
   // チャットステータス
   chatStatus: {
     type: String,
