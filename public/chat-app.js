@@ -916,12 +916,18 @@
     }
   }
 
+  // #sc-msg-input は本スクリプトタグより後にレンダリングされるため、
+  // ロード時に要素を直接取得すると null になり得る。
+  // document へのイベント委譲にして、DOM生成タイミングに依存しないようにする。
   (function initMentionInput() {
-    const ta = document.getElementById("sc-msg-input");
-    if (!ta) return;
-    ta.addEventListener("keydown", handleMentionKeydown);
+    document.addEventListener("keydown", (e) => {
+      if (e.target && e.target.id === "sc-msg-input") {
+        handleMentionKeydown(e);
+      }
+    });
     document.addEventListener("click", (e) => {
       const dd = document.getElementById("sc-mention-dd");
+      const ta = document.getElementById("sc-msg-input");
       if (dd && !dd.contains(e.target) && e.target !== ta) {
         closeMentionDropdown();
       }
