@@ -8,6 +8,15 @@ const { requireLogin } = require("../middleware/auth");
 const { escapeHtml } = require("../lib/helpers");
 const { buildPageShell, pageFooter } = require("../lib/renderPage");
 
+// 接続元IPアドレスを取得（Render/CloudflareのプロキシはX-Forwarded-Forを使用）
+function getClientIp(req) {
+  let ip = req.headers["x-forwarded-for"];
+  if (ip) ip = ip.split(",")[0].trim();
+  else ip = req.ip || (req.connection && req.connection.remoteAddress) || "";
+  if (ip && ip.startsWith("::ffff:")) ip = ip.slice(7);
+  return ip;
+}
+
 router.get("/attendance-main", requireLogin, async (req, res) => {
   try {
     const user = await User.findById(req.session.userId);
@@ -1697,6 +1706,23 @@ router.post("/checkin", requireLogin, async (req, res) => {
           );
       }
       console.log("[GPS検証] ✅ 認証OK:", matched.name);
+
+      // ── IPアドレス条件（任意）──────────────────────
+      if (matched.allowedIps && matched.allowedIps.length > 0) {
+        const clientIp = getClientIp(req);
+        console.log(
+          "[IP検証] 接続元IP:", clientIp, "許可リスト:", matched.allowedIps,
+        );
+        if (!matched.allowedIps.includes(clientIp)) {
+          console.log("[IP検証] ❌ 許可IP外 → 拒否");
+          return res
+            .status(403)
+            .send(
+              "この場所は指定されたネットワーク（IPアドレス）からのみ打刻が許可されています。現在の接続IPでは打刻できません。管理者にお問い合わせください。",
+            );
+        }
+        console.log("[IP検証] ✅ 認証OK");
+      }
     }
     // ─────────────────────────────────────────────
 
@@ -1854,6 +1880,18 @@ router.post("/checkout", requireLogin, async (req, res) => {
           .send(
             "承認済み場所の範囲外からの退勤打刻は許可されていません。管理者にお問い合わせください。",
           );
+      }
+
+      // ── IPアドレス条件（任意）──────────────────────
+      if (matched.allowedIps && matched.allowedIps.length > 0) {
+        const clientIp = getClientIp(req);
+        if (!matched.allowedIps.includes(clientIp)) {
+          return res
+            .status(403)
+            .send(
+              "この場所は指定されたネットワーク（IPアドレス）からのみ打刻が許可されています。現在の接続IPでは打刻できません。管理者にお問い合わせください。",
+            );
+        }
       }
     }
     // ─────────────────────────────────────────────

@@ -760,6 +760,10 @@ const ApprovedLocationSchema = new mongoose.Schema({
   isActive: { type: Boolean, default: true },
   // 空配列 = 全員OK、IDが入っている場合 = そのユーザーのみ打刻可能
   allowedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+  // IPアドレス条件: 空配列 = IP制限なし（GPSのみで判定）
+  // 値が入っている場合、接続元IPがこのリストに含まれる場合のみ打刻を許可
+  // （例: "123.45.67.89" のような固定IPを登録）
+  allowedIps: [{ type: String }],
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   createdAt: { type: Date, default: Date.now },
 });
