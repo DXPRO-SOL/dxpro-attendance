@@ -584,6 +584,38 @@ app.get("/health", (req, res) => {
   });
 }
 
+// ── テスト管理者による既存データの誤操作防止 ───────────────────────
+// role: "test_user" のアカウント、および readOnlyAdmin フラグが立っている
+// 管理者アカウントは、画面の閲覧・管理メニュー表示はそのままでも、
+// 書き込み系リクエスト（POST/PUT/PATCH/DELETE）は一律で拒否する。
+// ログイン/ログアウト等の認証系パスのみ除外。
+{
+  const { blockTestUser, blockReadOnlyAdmin } = require("./middleware/auth");
+  const WRITE_EXEMPT_PREFIXES = [
+    "/login",
+    "/logout",
+    "/register",
+    "/email",
+    "/change-password",
+    "/api/lang",
+  ];
+  app.use((req, res, next) => {
+    const isWrite = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method);
+    if (!isWrite) return next();
+    if (
+      WRITE_EXEMPT_PREFIXES.some(
+        (p) => req.path === p || req.path.startsWith(p + "/"),
+      )
+    ) {
+      return next();
+    }
+    return blockTestUser(req, res, (err) => {
+      if (err) return next(err);
+      return blockReadOnlyAdmin(req, res, next);
+    });
+  });
+}
+
 app.use("/", require("./routes/auth"));
 app.use("/", require("./routes/attendance"));
 app.use("/", require("./routes/dashboard"));

@@ -1939,6 +1939,8 @@
     "action_reject": "却下",
     "action_export": "エクスポート",
     "action_view": "閲覧",
+    "action_checkin_failed": "GPS/IP出勤打刻失敗",
+    "action_checkout_failed": "GPS/IP退勤打刻失敗",
     "result_success": "成功",
     "result_failure": "失敗",
     "col_datetime": "日時",

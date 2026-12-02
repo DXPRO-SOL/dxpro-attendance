@@ -1685,7 +1685,7 @@ router.get(
 router.get("/admin/users", requireLogin, isAdmin, async (req, res) => {
   try {
     const lang = (req.session && req.session.lang) ? req.session.lang : "ja";
-    const users = await User.find({}, "username isAdmin role createdAt").lean();
+    const users = await User.find({}, "username isAdmin role readOnlyAdmin createdAt").lean();
 
     const ROLE_OPTS = [
       { val: "admin", label: "👑 管理者" },
@@ -1749,6 +1749,17 @@ router.get("/admin/users", requireLogin, isAdmin, async (req, res) => {
                     <span class="uadm-badge" style="background:${badge.bg};color:${badge.color};border:1.5px solid ${badge.border}">
                         ${badge.label}
                     </span>
+                </td>
+                <td class="uadm-td">
+                    <form method="POST" action="/admin/users/toggle-readonly" class="uadm-form"
+                          onsubmit="return confirm('${escapeHtml(u.username)} を${u.readOnlyAdmin ? "通常管理者（書き込み可）" : "閲覧専用管理者（書き込み不可）"}に変更しますか？')">
+                        <input type="hidden" name="userId" value="${u._id}">
+                        <input type="hidden" name="value" value="${u.readOnlyAdmin ? "0" : "1"}">
+                        <button type="submit" class="uadm-btn" style="background:${u.readOnlyAdmin ? "#fef2f2" : "#f1f5f9"};color:${u.readOnlyAdmin ? "#dc2626" : "#475569"};border:1.5px solid ${u.readOnlyAdmin ? "#fecaca" : "#e2e8f0"}">
+                            <i class="fa ${u.readOnlyAdmin ? "fa-lock" : "fa-lock-open"}"></i>
+                            ${u.readOnlyAdmin ? "閲覧専用中" : "書き込み可"}
+                        </button>
+                    </form>
                 </td>
                 <td class="uadm-td uadm-td-actions">
                     <div class="uadm-actions">
@@ -1848,6 +1859,7 @@ router.get("/admin/users", requireLogin, isAdmin, async (req, res) => {
 
             ${req.query.success === "role" ? '<div class="uadm-alert uadm-alert-success"><i class="fa fa-circle-check"></i> ロールを変更しました。</div>' : ""}
             ${req.query.success === "password" ? '<div class="uadm-alert uadm-alert-success"><i class="fa fa-circle-check"></i> パスワードをリセットしました。</div>' : ""}
+            ${req.query.success === "readonly" ? '<div class="uadm-alert uadm-alert-success"><i class="fa fa-circle-check"></i> 書き込み権限の設定を変更しました。</div>' : ""}
             ${req.query.error ? '<div class="uadm-alert uadm-alert-error"><i class="fa fa-triangle-exclamation"></i> エラーが発生しました。</div>' : ""}
 
             <div class="uadm-card">
@@ -1856,6 +1868,7 @@ router.get("/admin/users", requireLogin, isAdmin, async (req, res) => {
                         <tr>
                             <th>ユーザー名</th>
                             <th>現在のロール</th>
+                            <th>書き込み権限</th>
                             <th>操作</th>
                         </tr>
                     </thead>
@@ -1916,6 +1929,25 @@ router.post(
       await User.findByIdAndUpdate(userId, { isAdmin: newVal === "1", role });
       res.redirect("/admin/users?success=role");
     } catch (err) {
+      res.redirect("/admin/users?error=1");
+    }
+  },
+);
+
+// 閲覧専用管理者（readOnlyAdmin）の切り替え
+// true にすると、該当ユーザーは画面の閲覧はできるが
+// 既存データを変更する書き込み操作が一律で拒否される
+router.post(
+  "/admin/users/toggle-readonly",
+  requireLogin,
+  isAdmin,
+  async (req, res) => {
+    try {
+      const { userId, value } = req.body;
+      await User.findByIdAndUpdate(userId, { readOnlyAdmin: value === "1" });
+      res.redirect("/admin/users?success=readonly");
+    } catch (err) {
+      console.error(err);
       res.redirect("/admin/users?error=1");
     }
   },

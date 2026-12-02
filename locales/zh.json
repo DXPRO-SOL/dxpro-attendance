@@ -1688,6 +1688,8 @@
     "action_reject": "拒绝",
     "action_export": "导出",
     "action_view": "查看",
+    "action_checkin_failed": "GPS/IP上班打卡失败",
+    "action_checkout_failed": "GPS/IP下班打卡失败",
     "result_success": "成功",
     "result_failure": "失败",
     "col_datetime": "日期时间",

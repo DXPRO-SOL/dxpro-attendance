@@ -48,6 +48,7 @@ async function establishSession(req, user) {
   // Issue #19: orgRoleをセッションに保存
   req.session.orgRole = user.role || (user.isAdmin ? "admin" : "employee");
   req.session.isTestUser = user.role === "test_user";
+  req.session.readOnlyAdmin = !!user.readOnlyAdmin;
   // 多言語対応: DBの優先言語 → ログイン前に選択した言語 → デフォルト日本語
   req.session.lang = user.preferredLang || req.session.lang || "ja";
 }

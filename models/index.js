@@ -34,6 +34,10 @@ const UserSchema = new mongoose.Schema({
     enum: ["admin", "manager", "team_leader", "employee", "test_user"],
     default: "employee",
   },
+  // true の場合、管理画面の閲覧は通常通り可能だが、
+  // 既存データを誤って変更できないよう書き込み系操作を一律で拒否する
+  // （テスト用管理者アカウント向け）
+  readOnlyAdmin: { type: Boolean, default: false },
   // チャットステータス
   chatStatus: {
     type: String,
@@ -88,6 +92,8 @@ const ChatMessageSchema = new mongoose.Schema(
       default: null,
     }, // グループ
     content: { type: String, default: "" },
+    // @メンション対象ユーザー
+    mentions: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
     // ファイル添付
     attachments: [
       {
@@ -754,6 +760,10 @@ const ApprovedLocationSchema = new mongoose.Schema({
   isActive: { type: Boolean, default: true },
   // 空配列 = 全員OK、IDが入っている場合 = そのユーザーのみ打刻可能
   allowedUsers: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+  // IPアドレス条件: 空配列 = IP制限なし（GPSのみで判定）
+  // 値が入っている場合、接続元IPがこのリストに含まれる場合のみ打刻を許可
+  // （例: "123.45.67.89" のような固定IPを登録）
+  allowedIps: [{ type: String }],
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   createdAt: { type: Date, default: Date.now },
 });
@@ -1299,6 +1309,8 @@ const AuditLogSchema = new mongoose.Schema({
       "reject",
       "export",
       "view",
+      "checkin_failed",
+      "checkout_failed",
     ],
   },
   category: { type: String, default: "" }, // auth / attendance / leave / goals / user / hr / etc.

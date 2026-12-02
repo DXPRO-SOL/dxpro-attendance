@@ -16,6 +16,21 @@ function requireAdmin(req, res, next) {
     next();
 }
 
+// 接続元IPアドレスを取得（Render/CloudflareのプロキシはX-Forwarded-Forを使用）
+function getClientIp(req) {
+    let ip = req.headers['x-forwarded-for'];
+    if (ip) ip = ip.split(',')[0].trim();
+    else ip = req.ip || (req.connection && req.connection.remoteAddress) || '';
+    if (ip && ip.startsWith('::ffff:')) ip = ip.slice(7);
+    return ip;
+}
+
+function escapeHtml(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 // ────────────────────────────────
 // GET /locations - 承認済み場所一覧（管理者）
 // ────────────────────────────────
@@ -52,7 +67,7 @@ router.get('/locations', requireLogin, requireAdmin, async (req, res) => {
                     </span>
                 </div>
                 <div class="loc-card__actions">
-                    <button class="icon-btn icon-btn--edit" title="編集" onclick="openEdit('${loc._id}','${loc.name}',${loc.latitude},${loc.longitude},${loc.radius},${loc.isActive},'${loc.allowedUsers.map(u=>u._id||u).join(',')}')">
+                    <button class="icon-btn icon-btn--edit" title="編集" onclick="openEdit('${loc._id}','${loc.name}',${loc.latitude},${loc.longitude},${loc.radius},${loc.isActive},'${loc.allowedUsers.map(u=>u._id||u).join(',')}','${(loc.allowedIps||[]).join(',')}')">
                         <i class="fa fa-pen"></i>
                     </button>
                     <button class="icon-btn icon-btn--del" title="削除" onclick="deleteLocation('${loc._id}')">
@@ -82,6 +97,13 @@ router.get('/locations', requireLogin, requireAdmin, async (req, res) => {
                 ${loc.allowedUsers.length === 0
                     ? '<span class="loc-users-all">全員</span>'
                     : `<span class="loc-users-limited">${loc.allowedUsers.length}名のみ</span>`
+                }
+            </div>
+            <div class="loc-card__ips">
+                <i class="fa fa-network-wired"></i>
+                ${(loc.allowedIps && loc.allowedIps.length > 0)
+                    ? `<span class="loc-ips-set">IP制限あり（${loc.allowedIps.length}件）</span><span>${loc.allowedIps.map(ip=>escapeHtml(ip)).join(', ')}</span>`
+                    : '<span class="loc-ips-none">IP制限なし</span>'
                 }
             </div>
             <button class="loc-card__map-btn" onclick="flyTo(${loc.latitude},${loc.longitude})">
@@ -291,6 +313,16 @@ router.get('/locations', requireLogin, requireAdmin, async (req, res) => {
 .user-select-hint { font-size:11px; color:#94a3b8; margin-top:6px; }
 .user-select-all-btn { background:none; border:1px solid #e2e8f0; border-radius:6px; padding:3px 10px; font-size:12px; color:#64748b; cursor:pointer; margin-bottom:6px; }
 .user-select-all-btn:hover { background:#f1f5f9; }
+.loc-ip-banner { display:flex; align-items:center; gap:8px; flex-wrap:wrap; background:#eff6ff; border:1px solid #bfdbfe; color:#1d4ed8; padding:10px 16px; border-radius:12px; font-size:13px; margin-bottom:18px; }
+.loc-ip-banner code { background:#fff; border:1px solid #bfdbfe; padding:2px 8px; border-radius:6px; font-weight:700; }
+.loc-ip-copy { border:1px solid #bfdbfe; background:#fff; color:#1d4ed8; border-radius:6px; padding:3px 10px; font-size:12px; cursor:pointer; }
+.loc-ip-copy:hover { background:#dbeafe; }
+.loc-ip-hint { color:#64748b; font-size:11px; width:100%; }
+.loc-card__ips { display:flex; align-items:center; gap:6px; font-size:12px; color:#64748b; margin-top:6px; flex-wrap:wrap; }
+.loc-ips-none { color:#94a3b8; }
+.loc-ips-set { background:#e0e7ff; color:#4338ca; padding:2px 8px; border-radius:20px; font-weight:600; }
+.loc-ip-use-btn { background:none; border:1px solid #bfdbfe; color:#1d4ed8; border-radius:6px; padding:3px 10px; font-size:12px; cursor:pointer; margin-top:6px; }
+.loc-ip-use-btn:hover { background:#eff6ff; }
 </style>
 
 <div class="loc-page">
@@ -301,12 +333,21 @@ router.get('/locations', requireLogin, requireAdmin, async (req, res) => {
         <div class="loc-header__icon"><i class="fa fa-map-marker-alt"></i></div>
         <div>
             <p class="loc-header__title">GPS承認済み場所管理</p>
-            <p class="loc-header__sub">打刻可能エリアの登録・編集・削除</p>
+            <p class="loc-header__sub">打刻可能エリアの登録・編集・削除（GPS + IPアドレス条件）</p>
         </div>
     </div>
     <button class="btn-primary" onclick="document.getElementById('addModal').style.display='flex'">
         <i class="fa fa-plus"></i> 新規追加
     </button>
+</div>
+
+<!-- 現在の接続IP -->
+<div class="loc-ip-banner">
+    <i class="fa fa-network-wired"></i>
+    <span>あなたが今接続しているネットワークのIP：</span>
+    <code id="myIpValue">${escapeHtml(getClientIp(req))}</code>
+    <button type="button" class="loc-ip-copy" onclick="copyMyIp()"><i class="fa fa-copy"></i> コピー</button>
+    <span class="loc-ip-hint">※ 追加・編集フォームの「IPアドレス条件」欄にこの値を入力すると、このネットワークからのみ打刻を許可できます</span>
 </div>
 
 <!-- サマリー -->
@@ -383,6 +424,12 @@ router.get('/locations', requireLogin, requireAdmin, async (req, res) => {
                     <label>許容半径（メートル）</label>
                     <input type="number" id="addRadius" value="200" min="50" max="5000" required>
                 </div>
+                <div class="form-group full">
+                    <label>IPアドレス条件（任意）</label>
+                    <input type="text" id="addIps" placeholder="例：123.45.67.89, 210.11.22.33">
+                    <button type="button" class="loc-ip-use-btn" onclick="useMyIp('add')"><i class="fa fa-location-crosshairs"></i> 今のIPを追加</button>
+                    <p class="user-select-hint">※ 未入力の場合はGPSのみで判定します。カンマ区切りで複数登録可能</p>
+                </div>
             </div>
             <button type="button" class="btn-secondary" onclick="getCurrentLocationForAdd()">
                 <i class="fa fa-location-crosshairs"></i> 現在地を自動取得
@@ -428,6 +475,12 @@ router.get('/locations', requireLogin, requireAdmin, async (req, res) => {
                 <div class="form-group full">
                     <label>許容半径（メートル）</label>
                     <input type="number" id="editRadius" min="50" max="5000" required>
+                </div>
+                <div class="form-group full">
+                    <label>IPアドレス条件（任意）</label>
+                    <input type="text" id="editIps" placeholder="例：123.45.67.89, 210.11.22.33">
+                    <button type="button" class="loc-ip-use-btn" onclick="useMyIp('edit')"><i class="fa fa-location-crosshairs"></i> 今のIPを追加</button>
+                    <p class="user-select-hint">※ 未入力の場合はGPSのみで判定します。カンマ区切りで複数登録可能</p>
                 </div>
             </div>
             <button type="button" class="btn-secondary" onclick="getCurrentLocationForEdit()">
@@ -532,13 +585,31 @@ function toggleAllUsers(prefix) {
     boxes.forEach(el => el.checked = !allChecked);
 }
 
+function parseIps(str) {
+    return (str || '').split(',').map(s => s.trim()).filter(Boolean);
+}
+
+const MY_IP = ${JSON.stringify(getClientIp(req))};
+
+function copyMyIp() {
+    navigator.clipboard.writeText(MY_IP).then(() => alert('IPアドレスをコピーしました: ' + MY_IP));
+}
+
+function useMyIp(prefix) {
+    const el = document.getElementById(prefix + 'Ips');
+    const current = parseIps(el.value);
+    if (!current.includes(MY_IP)) current.push(MY_IP);
+    el.value = current.join(', ');
+}
+
 async function addLocation() {
     const body = {
         name: document.getElementById('addName').value,
         latitude: parseFloat(document.getElementById('addLat').value),
         longitude: parseFloat(document.getElementById('addLng').value),
         radius: parseInt(document.getElementById('addRadius').value),
-        allowedUsers: getCheckedUsers('add')
+        allowedUsers: getCheckedUsers('add'),
+        allowedIps: parseIps(document.getElementById('addIps').value)
     };
     if (!body.name || isNaN(body.latitude) || isNaN(body.longitude)) return alert('全項目を入力してください');
     const res = await fetch('/locations/api', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
@@ -546,7 +617,7 @@ async function addLocation() {
     else alert('追加に失敗しました');
 }
 
-function openEdit(id, name, lat, lng, radius, isActive, allowedUsersStr) {
+function openEdit(id, name, lat, lng, radius, isActive, allowedUsersStr, allowedIpsStr) {
     const allowedUsers = allowedUsersStr ? allowedUsersStr.split(',').filter(Boolean) : [];
     document.getElementById('editId').value = id;
     document.getElementById('editName').value = name;
@@ -554,6 +625,7 @@ function openEdit(id, name, lat, lng, radius, isActive, allowedUsersStr) {
     document.getElementById('editLng').value = lng;
     document.getElementById('editRadius').value = radius;
     document.getElementById('editActive').checked = isActive;
+    document.getElementById('editIps').value = allowedIpsStr || '';
     // ユーザーチェックボックスを設定
     document.querySelectorAll('#editUserList .user-chk').forEach(el => {
         el.checked = allowedUsers.includes(el.value);
@@ -569,7 +641,8 @@ async function updateLocation() {
         longitude: parseFloat(document.getElementById('editLng').value),
         radius: parseInt(document.getElementById('editRadius').value),
         isActive: document.getElementById('editActive').checked,
-        allowedUsers: getCheckedUsers('edit')
+        allowedUsers: getCheckedUsers('edit'),
+        allowedIps: parseIps(document.getElementById('editIps').value)
     };
     const res = await fetch('/locations/api/' + id, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
     if (res.ok) location.reload();
@@ -598,10 +671,11 @@ async function deleteLocation(id) {
 // ────────────────────────────────
 router.post('/locations/api', requireLogin, requireAdmin, async (req, res) => {
     try {
-        const { name, latitude, longitude, radius, allowedUsers } = req.body;
+        const { name, latitude, longitude, radius, allowedUsers, allowedIps } = req.body;
         const loc = new ApprovedLocation({
             name, latitude, longitude, radius,
             allowedUsers: Array.isArray(allowedUsers) ? allowedUsers : [],
+            allowedIps: Array.isArray(allowedIps) ? allowedIps.filter(Boolean) : [],
             createdBy: req.session.userId
         });
         await loc.save();
@@ -641,7 +715,7 @@ router.delete('/locations/api/:id', requireLogin, requireAdmin, async (req, res)
 router.get('/locations/api/active', requireLogin, async (req, res) => {
     try {
         const userId = req.session.userId;
-        const all = await ApprovedLocation.find({ isActive: true }).select('name latitude longitude radius allowedUsers');
+        const all = await ApprovedLocation.find({ isActive: true }).select('name latitude longitude radius allowedUsers allowedIps');
         // allowedUsers が空 = 全員OK、入っている場合 = 自分が含まれていれば返す
         const locations = all.filter(loc =>
             loc.allowedUsers.length === 0 ||

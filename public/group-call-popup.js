@@ -173,17 +173,48 @@
       }
     };
 
-    // ICE 接続状態の監視 → 失敗時に再起動（1on1通話と同等の回復ロジック）
+    // ICE 接続状態の監視 → 失敗時に再起動（実際に再ネゴシエーションを行う）
     let _iceRestartCount = 0;
     pc.oniceconnectionstatechange = () => {
       const s = pc.iceConnectionState;
       if (s === "failed") {
-        if (_iceRestartCount < 2) {
+        if (_iceRestartCount < 5) {
           _iceRestartCount++;
           try {
+            // restartIce() 単体では再ネゴシエーションの offer が送られないため、
+            // onnegotiationneeded ハンドラ（下記）と組み合わせて実際に新しい
+            // offer/answer 交換をトリガーする。
             pc.restartIce();
           } catch (_) {}
         }
+      } else if (s === "connected" || s === "completed") {
+        _iceRestartCount = 0; // 回復したらカウントをリセット
+      }
+    };
+
+    // 再ネゴシエーション（初回接続時の自動発火はスキップし、
+    // restartIce() 等による以降の再ネゴシエーションのみ実際に offer を送信する）
+    let _negotiatedOnce = false;
+    pc._makingOffer = false;
+    pc.onnegotiationneeded = async () => {
+      if (!_negotiatedOnce) {
+        _negotiatedOnce = true;
+        return; // 初回は sendOffer()/受信側の answer 処理に任せる
+      }
+      try {
+        if (pc.signalingState !== "stable") return;
+        pc._makingOffer = true;
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        socket.emit("group_call_offer", {
+          toUserId: peerId,
+          fromUserId: MY_ID,
+          roomId: ROOM_ID,
+          sdp: offer,
+        });
+      } catch (_) {
+      } finally {
+        pc._makingOffer = false;
       }
     };
 
@@ -194,11 +225,30 @@
       updateVideoTile(peerId);
     };
 
+    // 接続未確立のまま長時間放置された場合に備えたタイムアウト
+    // （相手がすでに居なくなっている「ゴースト」参加者の場合、ICE状態は
+    //  failed にすらならず new/checking のまま固まることがあるため）
+    const _connectTimeout = setTimeout(() => {
+      if (
+        pcs[peerId] === pc &&
+        pc.connectionState !== "connected" &&
+        pc.connectionState !== "completed"
+      ) {
+        console.warn(
+          "[GroupCall] peer接続タイムアウト（応答なし）→ 削除:",
+          peerId,
+        );
+        removePeer(peerId);
+      }
+    }, 20000);
+
     // 接続状態の監視（disconnected は一時的なので削除しない）
     pc.onconnectionstatechange = () => {
       const s = pc.connectionState;
-      if (s === "failed") {
-        // ICE 再起動を試みた後、5秒以内に回復しなければ削除
+      if (s === "connected") {
+        clearTimeout(_connectTimeout);
+      } else if (s === "failed") {
+        // ICE 再起動を試みた後、十分な時間をおいても回復しなければ削除
         setTimeout(() => {
           if (
             pcs[peerId] === pc &&
@@ -207,8 +257,9 @@
           ) {
             removePeer(peerId);
           }
-        }, 5000);
+        }, 12000);
       } else if (s === "closed") {
+        clearTimeout(_connectTimeout);
         removePeer(peerId);
       }
     };
@@ -916,6 +967,20 @@
     socket.emit("join_rooms", { userId: MY_ID, roomIds: [] });
     // 再接続時のみここで group_call_join を再送（初回は init() の getUserMedia 後に送る）
     if (gcHasJoined && ROOM_ID) {
+      // ソケット再接続時は、相手側が先に切断を検知して自分とのPCを破棄している
+      // 可能性があり、こちら側だけ古い/非対称な RTCPeerConnection を保持していると
+      // 再接続後も繋がらない原因になる。安全のため既存PCを全て破棄してから
+      // サーバーに再参加し、全ピアとのメッシュをクリーンに張り直す。
+      Object.keys(pcs).forEach((uid) => {
+        try {
+          pcs[uid].close();
+        } catch (_) {}
+        delete pcs[uid];
+        delete streams[uid];
+        const tile = document.getElementById("tile-" + uid);
+        if (tile) tile.remove();
+      });
+      updateGridLayout();
       socket.emit("group_call_join", {
         roomId: ROOM_ID,
         userId: MY_ID,
@@ -966,9 +1031,21 @@
   });
 
   // オファー受信 → アンサーを返す
+  // restartIce() による再ネゴシエーション時、双方が同時に offer を送り合う
+  // 「glare（衝突）」が起こり得るため、ユーザーID比較による polite/impolite
+  // パターンで安全に処理する（衝突時は polite 側のみ rollback して相手の offer を受理）。
   socket.on("group_call_offer", async ({ fromUserId, sdp }) => {
     if (!fromUserId || fromUserId === MY_ID) return;
     const pc = await createPC(fromUserId);
+    const offerCollision =
+      pc.signalingState !== "stable" || pc._makingOffer;
+    const polite = String(MY_ID) > String(fromUserId);
+    if (offerCollision) {
+      if (!polite) return; // impolite 側は自分の offer を優先し、相手の offer は無視
+      try {
+        await pc.setLocalDescription({ type: "rollback" });
+      } catch (_) {}
+    }
     await pc.setRemoteDescription(new RTCSessionDescription(sdp));
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);

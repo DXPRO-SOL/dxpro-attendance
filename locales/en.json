@@ -1606,6 +1606,8 @@
     "action_reject": "Reject",
     "action_export": "Export",
     "action_view": "View",
+    "action_checkin_failed": "GPS/IP Check-in Failed",
+    "action_checkout_failed": "GPS/IP Check-out Failed",
     "result_success": "Success",
     "result_failure": "Failure",
     "col_datetime": "Date/Time",
