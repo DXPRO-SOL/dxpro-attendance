@@ -167,21 +167,28 @@ function localizeNotif(n, lang) {
       break;
     }
     case "attendance_missing":
-      title = meta.missingType === "missing_checkout"
-        ? t("notification.attendance_missing_checkout_title", lang, { date: meta.date || "" })
-        : t("notification.attendance_missing_title", lang, { date: meta.date || "" });
-      body = meta.missingType === "missing_checkout"
-        ? t("notification.attendance_missing_checkout_body", lang)
-        : t("notification.attendance_missing_body", lang);
+      title =
+        meta.missingType === "missing_checkout"
+          ? t("notification.attendance_missing_checkout_title", lang, {
+              date: meta.date || "",
+            })
+          : t("notification.attendance_missing_title", lang, {
+              date: meta.date || "",
+            });
+      body =
+        meta.missingType === "missing_checkout"
+          ? t("notification.attendance_missing_checkout_body", lang)
+          : t("notification.attendance_missing_body", lang);
       break;
     case "attendance_missing_manager":
       title = t("notification.attendance_missing_manager_title", lang, {
         name: meta.employeeName || "",
         date: meta.date || "",
       });
-      body = meta.missingType === "missing_checkout"
-        ? t("notification.attendance_missing_checkout_body", lang)
-        : t("notification.attendance_missing_body", lang);
+      body =
+        meta.missingType === "missing_checkout"
+          ? t("notification.attendance_missing_checkout_body", lang)
+          : t("notification.attendance_missing_body", lang);
       break;
     case "ai_advice":
       title = t("notification.ai_advice_title", lang);

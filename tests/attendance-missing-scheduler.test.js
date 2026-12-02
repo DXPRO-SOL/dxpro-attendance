@@ -64,7 +64,8 @@ require.cache[notificationRoutePath] = {
   filename: notificationRoutePath,
   loaded: true,
   exports: {
-    createNotification: async (notification) => notifications.push(notification),
+    createNotification: async (notification) =>
+      notifications.push(notification),
   },
 };
 
@@ -74,7 +75,8 @@ require.cache[emailHelperPath] = {
   filename: emailHelperPath,
   loaded: true,
   exports: {
-    sendEmailToUser: async (userId, message) => emails.push({ userId, message }),
+    sendEmailToUser: async (userId, message) =>
+      emails.push({ userId, message }),
   },
 };
 
@@ -101,7 +103,10 @@ require.cache[summaryPath] = {
   id: summaryPath,
   filename: summaryPath,
   loaded: true,
-  exports: { sendWeeklySummary: async () => {}, sendMonthlySummary: async () => {} },
+  exports: {
+    sendWeeklySummary: async () => {},
+    sendMonthlySummary: async () => {},
+  },
 };
 
 const cronPath = require.resolve("node-cron");
@@ -118,7 +123,10 @@ require.cache[cronPath] = {
   },
 };
 
-const { checkAttendanceMissing, startScheduler } = require("../lib/notificationScheduler");
+const {
+  checkAttendanceMissing,
+  startScheduler,
+} = require("../lib/notificationScheduler");
 
 test("attendance scheduler notifies the employee, managers, and sends the email", async () => {
   notifications.length = 0;
@@ -140,7 +148,10 @@ test("attendance scheduler notifies the employee, managers, and sends the email"
   );
   assert.equal(emails.length, 1);
   assert.equal(emails[0].userId, "user-test-id");
-  assert.equal(emails[0].message.subject, "Test Employee:2026-12-01:missing_checkout");
+  assert.equal(
+    emails[0].message.subject,
+    "Test Employee:2026-12-01:missing_checkout",
+  );
 });
 
 test("attendance scheduler skips an employee when the notification already exists", async () => {

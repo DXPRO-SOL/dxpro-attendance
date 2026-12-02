@@ -370,7 +370,9 @@ router.get("/dashboard", requireLogin, async (req, res) => {
     // AI操作学習・個人最適化レイアウト取得
     const aiLayout = await getPersonalizedLayout(user._id, lang);
 
-    const isDashboardAdmin = Boolean(req.session.isAdmin || user.isAdmin || user.role === "admin");
+    const isDashboardAdmin = Boolean(
+      req.session.isAdmin || user.isAdmin || user.role === "admin",
+    );
     const isDashboardManager =
       employee?.orgRole === "manager" ||
       user.role === "manager" ||
@@ -385,18 +387,27 @@ router.get("/dashboard", requireLogin, async (req, res) => {
       const departments = new Map();
       missingEmployees.forEach(({ employee: missingEmployee, missingType }) => {
         const departmentName = missingEmployee.department || "-";
-        if (!departments.has(departmentName)) departments.set(departmentName, []);
-        departments.get(departmentName).push({ employee: missingEmployee, missingType });
+        if (!departments.has(departmentName))
+          departments.set(departmentName, []);
+        departments
+          .get(departmentName)
+          .push({ employee: missingEmployee, missingType });
       });
       const departmentRows = [...departments.entries()]
-        .map(([departmentName, members]) => `
+        .map(
+          ([departmentName, members]) => `
           <tr><th colspan="3" style="background:#f5f7f8;text-align:left">${escapeHtml(departmentName)} (${members.length})</th></tr>
-          ${members.map(({ employee: missingEmployee, missingType }) => `
+          ${members
+            .map(
+              ({ employee: missingEmployee, missingType }) => `
             <tr>
               <td>${escapeHtml(missingEmployee.name || "")}</td>
               <td>${escapeHtml(missingEmployee.employeeId || "")}</td>
               <td>${t(missingType === "missing_checkout" ? "dashboard.attendance_missing_checkout" : "dashboard.attendance_missing_record", lang)}</td>
-            </tr>`).join("")}`)
+            </tr>`,
+            )
+            .join("")}`,
+        )
         .join("");
       attendanceMissingMarkup = `
         <section class="card" style="margin-bottom:20px;overflow:hidden">

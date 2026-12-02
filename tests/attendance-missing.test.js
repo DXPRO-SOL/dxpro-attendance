@@ -28,15 +28,24 @@ test("leave and absence statuses are excluded from missing attendance", () => {
 });
 
 test("previous business date uses Tokyo time and skips weekends", () => {
-  assert.equal(getPreviousBusinessDate(new Date("2026-12-01T00:00:00.000Z")), "2026-11-30");
-  assert.equal(getPreviousBusinessDate(new Date("2026-11-29T03:00:00.000Z")), "2026-11-27");
+  assert.equal(
+    getPreviousBusinessDate(new Date("2026-12-01T00:00:00.000Z")),
+    "2026-11-30",
+  );
+  assert.equal(
+    getPreviousBusinessDate(new Date("2026-11-29T03:00:00.000Z")),
+    "2026-11-27",
+  );
 });
 
 test("Tokyo attendance date range covers local midnight through end of day", () => {
   const { start, end } = getTokyoDateRange("2026-12-01");
   assert.equal(start.toISOString(), "2026-11-30T15:00:00.000Z");
   assert.equal(end.toISOString(), "2026-12-01T14:59:59.999Z");
-  assert.throws(() => getTokyoDateRange("2026-02-30"), /Invalid attendance date/);
+  assert.throws(
+    () => getTokyoDateRange("2026-02-30"),
+    /Invalid attendance date/,
+  );
 });
 
 test("attendance missing dashboard labels exist in all supported locales", () => {
@@ -62,25 +71,27 @@ test("manager missing-attendance scope stays within direct reports and departmen
   const employee = { _id: "manager-id", departmentId: "department-id" };
   assert.deepEqual(getManagerEmployeeFilter(true, employee), {});
   assert.deepEqual(getManagerEmployeeFilter(false, employee), {
-    $or: [
-      { reportsTo: "manager-id" },
-      { departmentId: "department-id" },
-    ],
+    $or: [{ reportsTo: "manager-id" }, { departmentId: "department-id" }],
   });
   assert.deepEqual(getManagerEmployeeFilter(false, null), { _id: null });
 });
 
 test("missing attendance email content varies by missing type", () => {
   assert.deepEqual(
-    buildMissingAttendanceEmail("テスト社員", "2026-12-01", "missing_checkout", "https://example.test"),
+    buildMissingAttendanceEmail(
+      "テスト社員",
+      "2026-12-01",
+      "missing_checkout",
+      "https://example.test",
+    ),
     {
       subject: "【NOKORI勤怠】退勤打刻漏れのお知らせ（2026-12-01）",
       text: "テスト社員さん\n退勤打刻を確認してください。\n\nhttps://example.test/attendance-main",
     },
   );
   assert.match(
-    buildMissingAttendanceEmail("Test User", "2026-12-01", "missing_record").text,
+    buildMissingAttendanceEmail("Test User", "2026-12-01", "missing_record")
+      .text,
     /出勤・退勤の打刻を入力してください/,
   );
 });
-
