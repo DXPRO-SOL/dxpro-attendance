@@ -22,9 +22,16 @@ const { renderPage, buildPageShell, pageFooter } = require("../lib/renderPage");
 const { createNotification } = require("./notifications");
 const { sendEmailToUser } = require("../lib/emailHelper");
 const { t } = require("../lib/i18n");
+const {
+  buildAttendanceExportRow,
+  buildEmployeeQuery,
+  buildCsv,
+  buildXlsx,
+  parseDateRange,
+} = require("../lib/attendanceExport");
 
 router.get("/admin", requireLogin, isAdmin, async (req, res) => {
-  const lang = (req.session && req.session.lang) ? req.session.lang : "ja";
+  const lang = req.session && req.session.lang ? req.session.lang : "ja";
   const username =
     req.session.user?.username || req.session.username || "管理者";
   const html = `
@@ -154,7 +161,13 @@ router.get("/admin", requireLogin, isAdmin, async (req, res) => {
         </div>
         `;
 
-  renderPage(req, res, t("admin_page.title", lang), t("admin_page.title", lang), html);
+  renderPage(
+    req,
+    res,
+    t("admin_page.title", lang),
+    t("admin_page.title", lang),
+    html,
+  );
 });
 
 // 従業員登録 → 統合ページにリダイレクト
@@ -348,6 +361,84 @@ body{font-family:Inter,'Noto Sans JP',system-ui,sans-serif;background:#f5f6fa;ma
   },
 );
 
+router.get(
+  "/admin/monthly-attendance/export",
+  requireLogin,
+  isAdmin,
+  async (req, res) => {
+    let range;
+    try {
+      range = parseDateRange(req.query.startDate, req.query.endDate);
+    } catch (error) {
+      return res.status(400).send(error.message);
+    }
+
+    const format = req.query.format;
+    if (format !== "csv" && format !== "xlsx") {
+      return res.status(400).send("出力形式を選択してください");
+    }
+
+    const department =
+      typeof req.query.department === "string"
+        ? req.query.department.trim()
+        : "";
+    const employeeId =
+      typeof req.query.employeeId === "string"
+        ? req.query.employeeId.trim()
+        : "";
+
+    try {
+      const employeeQuery = buildEmployeeQuery(department, employeeId);
+      const employees = await Employee.find(employeeQuery)
+        .select("employeeId name department userId")
+        .lean();
+      const userIds = employees
+        .map((employee) => employee.userId)
+        .filter(Boolean);
+      const attendances = userIds.length
+        ? await Attendance.find({
+            userId: { $in: userIds },
+            date: { $gte: range.start, $lte: range.end },
+          })
+            .sort({ date: 1 })
+            .lean()
+        : [];
+      const employeeByUserId = new Map(
+        employees.map((employee) => [String(employee.userId), employee]),
+      );
+      const rows = attendances
+        .map((attendance) => {
+          const employee = employeeByUserId.get(String(attendance.userId));
+          return employee
+            ? buildAttendanceExportRow(employee, attendance)
+            : null;
+        })
+        .filter(Boolean)
+        .sort(
+          (a, b) =>
+            a.department.localeCompare(b.department) ||
+            a.employeeId.localeCompare(b.employeeId) ||
+            a.date.localeCompare(b.date),
+        );
+      const filename = `attendance_${range.startText}_${range.endText}.${format}`;
+      res.attachment(filename);
+
+      if (format === "csv") {
+        res.set("Content-Type", "text/csv; charset=utf-8");
+        return res.send(buildCsv(rows));
+      }
+      res.set(
+        "Content-Type",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      );
+      return res.send(await buildXlsx(rows));
+    } catch (error) {
+      console.error("admin attendance export error", error);
+      return res.status(500).send("勤怠データの出力に失敗しました");
+    }
+  },
+);
+
 // 管理者月別勤怠照会ページ
 router.get(
   "/admin/monthly-attendance",
@@ -357,7 +448,10 @@ router.get(
     try {
       const year = parseInt(req.query.year) || new Date().getFullYear();
       const month = parseInt(req.query.month) || new Date().getMonth() + 1;
-      const department = req.query.department || "";
+      const department =
+        typeof req.query.department === "string" ? req.query.department : "";
+      const employeeId =
+        typeof req.query.employeeId === "string" ? req.query.employeeId : "";
 
       const startDate = moment
         .tz(`${year}-${month}-01`, "YYYY-M-DD", "Asia/Tokyo")
@@ -368,8 +462,11 @@ router.get(
         .endOf("month")
         .toDate();
 
-      const query = department ? { department } : {};
+      const query = buildEmployeeQuery(department, employeeId);
       const employees = await Employee.find(query).populate("userId");
+      const allEmployees = await Employee.find({}, "employeeId name department")
+        .sort({ department: 1, employeeId: 1 })
+        .lean();
 
       const monthlyData = await Promise.all(
         employees.map(async (employee) => {
@@ -425,6 +522,20 @@ router.get(
             `<option value="${escapeHtml(d)}" ${d === department ? "selected" : ""}>${escapeHtml(d)}</option>`,
         )
         .join("");
+      const employeeOptions = allEmployees
+        .map(
+          (employee) =>
+            `<option value="${escapeHtml(employee.employeeId || "")}" data-department="${escapeHtml(employee.department || "")}" ${employee.employeeId === employeeId ? "selected" : ""}>${escapeHtml(`${employee.employeeId || ""} ${employee.name || ""} (${employee.department || "-"})`)}</option>`,
+        )
+        .join("");
+      const exportStartDate = moment
+        .tz(`${year}-${month}-01`, "YYYY-M-DD", "Asia/Tokyo")
+        .startOf("month")
+        .format("YYYY-MM-DD");
+      const exportEndDate = moment
+        .tz(`${year}-${month}-01`, "YYYY-M-DD", "Asia/Tokyo")
+        .endOf("month")
+        .format("YYYY-MM-DD");
 
       const shell = buildPageShell({
         title: `月別勤怠照会 ${year}年${month}月`,
@@ -435,7 +546,7 @@ router.get(
 .page-header { display:flex; align-items:center; gap:12px; margin-bottom:20px; flex-wrap:wrap; }
 .page-header h2 { margin:0; font-size:22px; font-weight:700; color:#0b2540; }
 .filter-bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-.filter-bar select, .filter-bar input[type=number] { padding:7px 10px; border-radius:7px; border:1px solid #d1d5db; font-size:14px; }
+.filter-bar select, .filter-bar input[type=number], .filter-bar input[type=date] { padding:7px 10px; border-radius:7px; border:1px solid #d1d5db; font-size:14px; }
 .emp-block { background:#fff; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,.07); margin-bottom:20px; overflow:visible; }
 .emp-block-header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:14px 18px; background:#f8fafc; border-bottom:1px solid #e2e8f0; }
 .emp-block-header h3 { margin:0; font-size:15px; font-weight:700; color:#0b2540; }
@@ -453,7 +564,7 @@ router.get(
 @media(max-width:640px){
   .page-header{flex-direction:column;align-items:flex-start;gap:8px}
   .filter-bar{flex-direction:column;align-items:stretch}
-  .filter-bar select,.filter-bar input[type=number]{width:100%}
+  .filter-bar select,.filter-bar input[type=number],.filter-bar input[type=date]{width:100%}
   .emp-block-header{flex-direction:column;align-items:flex-start}
   .emp-stats{flex-wrap:wrap}
   .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -474,13 +585,29 @@ router.get(
     <form action="/admin/monthly-attendance" method="GET" class="filter-bar">
         <select name="year">${yearOptions}</select>
         <select name="month">${monthOptions}</select>
-        <select name="department">
+        <select id="attendance-department-filter" name="department">
             <option value="">全部署</option>
             ${deptOptions}
+        </select>
+        <select id="attendance-employee-filter" name="employeeId">
+          <option value="">全社員</option>
+          ${employeeOptions}
         </select>
         <button type="submit" class="btn btn-primary btn-sm"><i class="fa-solid fa-rotate"></i> 絞り込み</button>
     </form>
 </div>
+
+    <div class="card" style="padding:14px 18px;margin-bottom:20px">
+      <form action="/admin/monthly-attendance/export" method="GET" class="filter-bar">
+        <strong><i class="fa-solid fa-download"></i> 勤怠データを出力</strong>
+        <input type="hidden" name="department" value="${escapeHtml(department)}">
+        <input type="hidden" name="employeeId" value="${escapeHtml(employeeId)}">
+        <label>開始日 <input type="date" name="startDate" value="${exportStartDate}" required></label>
+        <label>終了日 <input type="date" name="endDate" value="${exportEndDate}" required></label>
+        <button type="submit" name="format" value="csv" class="btn btn-ghost btn-sm"><i class="fa-solid fa-file-csv"></i> CSV</button>
+        <button type="submit" name="format" value="xlsx" class="btn btn-ghost btn-sm"><i class="fa-solid fa-file-excel"></i> Excel</button>
+      </form>
+    </div>
 
 ${monthlyData.length === 0 ? `<div class="card" style="text-align:center;padding:40px;color:#6b7280">対象社員がいません</div>` : ""}
 
@@ -594,7 +721,41 @@ ${monthlyData
   })
   .join("")}
 
+<script src="/attendance-employee-filter.js"></script>
 <script>
+const attendanceEmployeeSelect = document.getElementById('attendance-employee-filter');
+const allAttendanceEmployeeOptions = attendanceEmployeeSelect
+  ? Array.from(attendanceEmployeeSelect.options).slice(1).map(option => ({
+    value: option.value,
+    department: option.dataset.department,
+    node: option.cloneNode(true),
+  }))
+  : [];
+
+function filterAttendanceEmployeeOptions() {
+  const departmentSelect = document.getElementById('attendance-department-filter');
+  if (!departmentSelect || !attendanceEmployeeSelect) return;
+
+  const department = departmentSelect.value;
+  const selectedEmployeeId = attendanceEmployeeSelect.value;
+  const defaultOption = attendanceEmployeeSelect.options[0].cloneNode(true);
+  const result = window.attendanceEmployeeFilter.filterEmployeeOptions(
+    allAttendanceEmployeeOptions,
+    department,
+    selectedEmployeeId,
+  );
+  attendanceEmployeeSelect.replaceChildren(
+    defaultOption,
+    ...result.options.map(option => option.node),
+  );
+  attendanceEmployeeSelect.value = result.selectedValue;
+}
+
+document
+  .getElementById('attendance-department-filter')
+  ?.addEventListener('change', filterAttendanceEmployeeOptions);
+filterAttendanceEmployeeOptions();
+
 function approveAttendance(employeeId, year, month) {
     if (!confirm(employeeId + ' の ' + year + '年' + month + '月勤怠を承認しますか？')) return;
     fetch('/admin/approve-attendance', {
@@ -940,7 +1101,7 @@ router.get(
   isAdmin,
   async (req, res) => {
     try {
-      const lang = (req.session && req.session.lang) ? req.session.lang : "ja";
+      const lang = req.session && req.session.lang ? req.session.lang : "ja";
       const requests = await ApprovalRequest.find({
         status: { $in: ["pending", "returned"] },
       })
@@ -1136,7 +1297,13 @@ router.get(
         });
         </script>
         `;
-      renderPage(req, res, t("admin_page.approval_requests", lang), t("admin_page.approval_requests", lang), html);
+      renderPage(
+        req,
+        res,
+        t("admin_page.approval_requests", lang),
+        t("admin_page.approval_requests", lang),
+        html,
+      );
     } catch (error) {
       console.error(error);
       res.status(500).send("承認リクエスト一覧取得中にエラーが発生しました");
@@ -1684,8 +1851,11 @@ router.get(
 // ユーザー権限管理
 router.get("/admin/users", requireLogin, isAdmin, async (req, res) => {
   try {
-    const lang = (req.session && req.session.lang) ? req.session.lang : "ja";
-    const users = await User.find({}, "username isAdmin role readOnlyAdmin createdAt").lean();
+    const lang = req.session && req.session.lang ? req.session.lang : "ja";
+    const users = await User.find(
+      {},
+      "username isAdmin role readOnlyAdmin createdAt",
+    ).lean();
 
     const ROLE_OPTS = [
       { val: "admin", label: "👑 管理者" },
@@ -1882,7 +2052,13 @@ router.get("/admin/users", requireLogin, isAdmin, async (req, res) => {
             </div>
         </div>
         `;
-    renderPage(req, res, t("admin_page.user_permissions", lang), t("admin_page.user_permissions", lang), html);
+    renderPage(
+      req,
+      res,
+      t("admin_page.user_permissions", lang),
+      t("admin_page.user_permissions", lang),
+      html,
+    );
   } catch (err) {
     console.error(err);
     res.status(500).send("エラーが発生しました");
@@ -1991,7 +2167,7 @@ router.get(
   requireLogin,
   isAdmin,
   async (req, res) => {
-    const lang = (req.session && req.session.lang) ? req.session.lang : "ja";
+    const lang = req.session && req.session.lang ? req.session.lang : "ja";
     const { User: UserModel, ChatMessage, ChatRoom } = require("../models");
     const users = await UserModel.find({}, "_id username name").lean();
     // 各ユーザーのメッセージ件数
@@ -2108,7 +2284,13 @@ async function delRoom(roomId, name) {
     else alert('エラー: ' + (data.error || '不明'));
 }
 </script>`;
-    renderPage(req, res, t("admin_page.chat_management", lang), t("admin_page.chat_management", lang), html);
+    renderPage(
+      req,
+      res,
+      t("admin_page.chat_management", lang),
+      t("admin_page.chat_management", lang),
+      html,
+    );
   },
 );
 

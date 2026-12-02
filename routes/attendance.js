@@ -8,6 +8,12 @@ const { requireLogin } = require("../middleware/auth");
 const { escapeHtml } = require("../lib/helpers");
 const { buildPageShell, pageFooter } = require("../lib/renderPage");
 const { writeAuditLog } = require("../lib/auditLog");
+const {
+  buildAttendanceExportRow,
+  buildCsv,
+  buildXlsx,
+  parseDateRange,
+} = require("../lib/attendanceExport");
 
 // 接続元IPアドレスを取得（Render/CloudflareのプロキシはX-Forwarded-Forを使用）
 function getClientIp(req) {
@@ -1739,7 +1745,10 @@ router.post("/checkin", requireLogin, async (req, res) => {
       if (matched.allowedIps && matched.allowedIps.length > 0) {
         const clientIp = getClientIp(req);
         console.log(
-          "[IP検証] 接続元IP:", clientIp, "許可リスト:", matched.allowedIps,
+          "[IP検証] 接続元IP:",
+          clientIp,
+          "許可リスト:",
+          matched.allowedIps,
         );
         if (!matched.allowedIps.includes(clientIp)) {
           console.log("[IP検証] ❌ 許可IP外 → 拒否");
@@ -2005,6 +2014,52 @@ router.post("/checkout", requireLogin, async (req, res) => {
 });
 
 // 管理者従業員登録ページ
+router.get("/my-monthly-attendance/export", requireLogin, async (req, res) => {
+  let range;
+  try {
+    range = parseDateRange(req.query.startDate, req.query.endDate);
+  } catch (error) {
+    return res.status(400).send(error.message);
+  }
+
+  const format = req.query.format;
+  if (format !== "csv" && format !== "xlsx") {
+    return res.status(400).send("出力形式を選択してください");
+  }
+
+  try {
+    const user = await User.findById(req.session.userId);
+    if (!user) return res.status(404).send("ユーザーが見つかりません");
+    const employee = await Employee.findOne({ userId: user._id });
+    if (!employee) return res.status(404).send("社員情報がありません");
+
+    const attendances = await Attendance.find({
+      userId: user._id,
+      date: { $gte: range.start, $lte: range.end },
+    })
+      .sort({ date: 1 })
+      .lean();
+    const rows = attendances.map((attendance) =>
+      buildAttendanceExportRow(employee, attendance),
+    );
+    const filename = `attendance_${range.startText}_${range.endText}.${format}`;
+    res.attachment(filename);
+
+    if (format === "csv") {
+      res.set("Content-Type", "text/csv; charset=utf-8");
+      return res.send(buildCsv(rows));
+    }
+    res.set(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    return res.send(await buildXlsx(rows));
+  } catch (error) {
+    console.error("attendance export error", error);
+    return res.status(500).send("勤怠データの出力に失敗しました");
+  }
+});
+
 router.get("/my-monthly-attendance", requireLogin, async (req, res) => {
   try {
     const user = await User.findById(req.session.userId);
@@ -2087,6 +2142,14 @@ router.get("/my-monthly-attendance", requireLogin, async (req, res) => {
           `<option value="${m}" ${m === month ? "selected" : ""}>${m}月</option>`,
       )
       .join("");
+    const exportStartDate = moment
+      .tz(`${year}-${month}-01`, "YYYY-M-DD", "Asia/Tokyo")
+      .startOf("month")
+      .format("YYYY-MM-DD");
+    const exportEndDate = moment
+      .tz(`${year}-${month}-01`, "YYYY-M-DD", "Asia/Tokyo")
+      .endOf("month")
+      .format("YYYY-MM-DD");
 
     const shell = buildPageShell({
       title: `${year}年${month}月 勤怠記録`,
@@ -2201,6 +2264,18 @@ router.get("/my-monthly-attendance", requireLogin, async (req, res) => {
   border: none; cursor: pointer; text-decoration: none; white-space: nowrap;
   transition: all .15s; flex: 1; min-width: 120px; justify-content: center;
 }
+.mma-export-form {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 14px 16px; margin-bottom: 20px; background: #fff;
+  border: 1px solid #e2e8f0; border-radius: 10px;
+}
+.mma-export-form strong { color: #334155; font-size: 13px; }
+.mma-export-form label { display: flex; align-items: center; gap: 6px; color: #64748b; font-size: 12px; }
+.mma-export-form input[type=date] {
+  padding: 7px 8px; border: 1px solid #cbd5e1; border-radius: 6px;
+  color: #0f172a; font: inherit;
+}
+.mma-export-form .mma-btn { flex: 0 0 auto; min-width: 84px; padding: 9px 12px; }
 .mma-btn.primary { background: #0b5fff; color: #fff; }
 .mma-btn.primary:hover { background: #0044cc; }
 .mma-btn.ghost { background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
@@ -2294,6 +2369,10 @@ router.get("/my-monthly-attendance", requireLogin, async (req, res) => {
     flex: 1; padding: 9px 12px; font-size: 13px;
   }
   .mma-actions .mma-btn { min-width: 100px; font-size: 13px; padding: 9px 14px; }
+  .mma-export-form { align-items: stretch; }
+  .mma-export-form label { flex: 1 1 100%; justify-content: space-between; }
+  .mma-export-form input[type=date] { flex: 1; min-width: 0; }
+  .mma-export-form .mma-btn { flex: 1; }
 }
 @media(min-width: 641px) { .mma-cards { display: none !important; } }
 
@@ -2418,6 +2497,14 @@ ${
   <a href="/attendance/bulk-register?year=${year}&month=${month}" class="mma-btn ghost"><i class="fa-solid fa-table-list"></i> 一括入力</a>
   <button onclick="window.open('/print-attendance?year=${year}&month=${month}','_blank')" class="mma-btn ghost"><i class="fa-solid fa-print"></i> 印刷</button>
 </div>
+
+<form action="/my-monthly-attendance/export" method="GET" class="mma-export-form">
+  <strong><i class="fa-solid fa-download"></i> 勤怠データを出力</strong>
+  <label>開始日 <input type="date" name="startDate" value="${exportStartDate}" required></label>
+  <label>終了日 <input type="date" name="endDate" value="${exportEndDate}" required></label>
+  <button type="submit" name="format" value="csv" class="mma-btn ghost"><i class="fa-solid fa-file-csv"></i> CSV</button>
+  <button type="submit" name="format" value="xlsx" class="mma-btn ghost"><i class="fa-solid fa-file-excel"></i> Excel</button>
+</form>
 
 <!-- 勤怠テーブル（デスクトップ） -->
 <div class="mma-table-wrap">
