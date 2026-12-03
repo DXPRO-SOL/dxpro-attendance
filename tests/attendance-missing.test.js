@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const {
   getAttendanceMissingType,
   getTokyoDateRange,
+  getTokyoDate,
   getPreviousBusinessDate,
   getManagerEmployeeFilter,
   buildMissingAttendanceEmail,
@@ -35,6 +36,17 @@ test("previous business date uses Tokyo time and skips weekends", () => {
   assert.equal(
     getPreviousBusinessDate(new Date("2026-11-29T03:00:00.000Z")),
     "2026-11-27",
+  );
+});
+
+test("current attendance date uses the Tokyo calendar day", () => {
+  assert.equal(
+    getTokyoDate(new Date("2026-12-01T14:59:59.000Z")),
+    "2026-12-01",
+  );
+  assert.equal(
+    getTokyoDate(new Date("2026-12-01T15:00:00.000Z")),
+    "2026-12-02",
   );
 });
 

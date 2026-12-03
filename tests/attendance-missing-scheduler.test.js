@@ -90,7 +90,7 @@ require.cache[attendanceMissingPath] = {
       scopedChecks.push({ date, filter });
       return [{ employee: missingEmployee, missingType: "missing_checkout" }];
     },
-    getPreviousBusinessDate: () => "2026-12-01",
+    getTokyoDate: () => "2026-12-02",
     buildMissingAttendanceEmail: (name, date, missingType) => ({
       subject: `${name}:${date}:${missingType}`,
       text: "Missing attendance",
@@ -137,7 +137,7 @@ test("attendance scheduler notifies the employee, managers, and sends the email"
 
   await checkAttendanceMissing();
 
-  assert.deepEqual(scopedChecks, [{ date: "2026-12-01", filter: undefined }]);
+  assert.deepEqual(scopedChecks, [{ date: "2026-12-02", filter: undefined }]);
   assert.deepEqual(
     notifications.map(({ userId, type }) => ({ userId, type })),
     [
@@ -150,7 +150,7 @@ test("attendance scheduler notifies the employee, managers, and sends the email"
   assert.equal(emails[0].userId, "user-test-id");
   assert.equal(
     emails[0].message.subject,
-    "Test Employee:2026-12-01:missing_checkout",
+    "Test Employee:2026-12-02:missing_checkout",
   );
 });
 
