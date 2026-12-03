@@ -419,7 +419,7 @@ process.on("unhandledRejection", (reason, promise) => {
 require("./config/db");
 
 // モデル
-const { User, Employee, ChatRoom } = require("./models");
+  const { User, Employee, ChatRoom } = require("./models");
 const { NokoriPlan } = require("./models");
 
 // ミドルウェア設定
@@ -444,10 +444,7 @@ app.use("/uploads", express.static("uploads"));
 // 旧ページ（bfcache/ディスクキャッシュ）がそのまま表示されてしまう問題を防止。
 // 静的ファイル(public/uploads)はこの後段なので影響しない。
 app.use((req, res, next) => {
-  res.set(
-    "Cache-Control",
-    "no-store, no-cache, must-revalidate, proxy-revalidate",
-  );
+  res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   res.set("Pragma", "no-cache");
   res.set("Expires", "0");
   next();
@@ -573,7 +570,7 @@ app.get("/health", (req, res) => {
 // ルーティングされる。既存のルートファイルは変更不要。
 {
   const { runWithDemoModels } = require("./lib/asyncModels");
-  const { getDemoModels } = require("./lib/demoDb");
+  const { getDemoModels }     = require("./lib/demoDb");
   app.use(async (req, res, next) => {
     if (req.session && req.session.isDemo && req.session.demoAccountId) {
       try {
@@ -622,7 +619,6 @@ app.get("/health", (req, res) => {
 app.use("/", require("./routes/auth"));
 app.use("/", require("./routes/attendance"));
 app.use("/", require("./routes/dashboard"));
-app.use("/", require("./routes/payroll_admin"));
 app.use("/", require("./routes/profile"));
 app.use("/", require("./routes/admin"));
 app.use("/", require("./routes/hr"));
@@ -676,65 +672,9 @@ async function seedNokoriPlans() {
     const count = await NokoriPlan.countDocuments();
     if (count === 0) {
       await NokoriPlan.insertMany([
-        {
-          name: "スタータープラン",
-          code: "starter",
-          description: "小規模チーム向け（10名まで）",
-          initialFee: 0,
-          monthlyFee: 3980,
-          maxUsers: 10,
-          storageGB: 10,
-          features: [
-            "勤怠管理",
-            "給与計算（基本）",
-            "チャット",
-            "タスク管理",
-            "メールサポート",
-          ],
-          isPopular: false,
-          isActive: true,
-          order: 1,
-        },
-        {
-          name: "スタンダードプラン",
-          code: "standard",
-          description: "中規模企業向け（50名まで）",
-          initialFee: 50000,
-          monthlyFee: 9800,
-          maxUsers: 50,
-          storageGB: 50,
-          features: [
-            "スタータープランの全機能",
-            "休暇申請管理",
-            "承認ワークフロー",
-            "クラウドドライブ（50GB）",
-            "スキルシート管理",
-            "優先サポート",
-          ],
-          isPopular: true,
-          isActive: true,
-          order: 2,
-        },
-        {
-          name: "プロフェッショナル",
-          code: "professional",
-          description: "大規模企業向け（無制限）",
-          initialFee: 100000,
-          monthlyFee: 29800,
-          maxUsers: 0,
-          storageGB: 200,
-          features: [
-            "スタンダードの全機能",
-            "無制限ユーザー",
-            "AI機能フル活用",
-            "APIアクセス",
-            "専任サポート担当",
-            "カスタマイズ対応",
-          ],
-          isPopular: false,
-          isActive: true,
-          order: 3,
-        },
+        { name: "スタータープラン", code: "starter", description: "小規模チーム向け（10名まで）", initialFee: 0, monthlyFee: 3980, maxUsers: 10, storageGB: 10, features: ["勤怠管理", "給与計算（基本）", "チャット", "タスク管理", "メールサポート"], isPopular: false, isActive: true, order: 1 },
+        { name: "スタンダードプラン", code: "standard", description: "中規模企業向け（50名まで）", initialFee: 50000, monthlyFee: 9800, maxUsers: 50, storageGB: 50, features: ["スタータープランの全機能", "休暇申請管理", "承認ワークフロー", "クラウドドライブ（50GB）", "スキルシート管理", "優先サポート"], isPopular: true, isActive: true, order: 2 },
+        { name: "プロフェッショナル", code: "professional", description: "大規模企業向け（無制限）", initialFee: 100000, monthlyFee: 29800, maxUsers: 0, storageGB: 200, features: ["スタンダードの全機能", "無制限ユーザー", "AI機能フル活用", "APIアクセス", "専任サポート担当", "カスタマイズ対応"], isPopular: false, isActive: true, order: 3 },
       ]);
       console.log("[NOKORI] デフォルトプランを初期化しました");
     }
@@ -742,6 +682,7 @@ async function seedNokoriPlans() {
     console.error("[NOKORI] プラン初期化エラー:", e.message);
   }
 }
+
 
 async function createAdminUser() {
   try {
