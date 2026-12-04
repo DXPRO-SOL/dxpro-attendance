@@ -507,7 +507,7 @@ router.get("/hr", requireLogin, async (req, res) => {
                             <div class="hrp-hero-stat-lbl">今月出勤</div>
                         </div>
                         <div class="hrp-hero-stat">
-                            <div class="hrp-hero-stat-val">${employee.employmentType === "契約社員" ? (myBalance?.contractHourlyUsed || 0) : myPaidLeave}</div>
+                            <div class="hrp-hero-stat-val">${employee.employmentType === "契約社員" ? myBalance?.contractHourlyUsed || 0 : myPaidLeave}</div>
                             <div class="hrp-hero-stat-lbl">${employee.employmentType === "契約社員" ? "時間休暇利用（h）" : "有給残（日）"}</div>
                         </div>
                         <div class="hrp-hero-stat">
@@ -620,7 +620,7 @@ router.get("/hr", requireLogin, async (req, res) => {
                     <div class="hrp-kpi">
                         <div class="hrp-kpi-icon" style="background:${employee.employmentType === "契約社員" ? "#ecfeff;color:#0891b2" : "#fffbeb;color:#d97706"}">${employee.employmentType === "契約社員" ? "🕒" : "✈️"}</div>
                         <div class="hrp-kpi-body">
-                            <div class="hrp-kpi-val">${employee.employmentType === "契約社員" ? (myBalance?.contractHourlyUsed || 0) : myPaidLeave}<span style="font-size:14px;font-weight:600;color:#8896a8">${employee.employmentType === "契約社員" ? "h" : "日"}</span></div>
+                            <div class="hrp-kpi-val">${employee.employmentType === "契約社員" ? myBalance?.contractHourlyUsed || 0 : myPaidLeave}<span style="font-size:14px;font-weight:600;color:#8896a8">${employee.employmentType === "契約社員" ? "h" : "日"}</span></div>
                             <div class="hrp-kpi-lbl">${employee.employmentType === "契約社員" ? "時間休暇 利用時間" : "有給休暇 残日数"}</div>
                         </div>
                     </div>
@@ -969,8 +969,12 @@ router.get("/hr/employees", requireLogin, isAdmin, async (req, res) => {
     });
 
     const teamSize = allEmployees.length;
-    const regularCount = allEmployees.filter((e) => e.employmentType !== "契約社員").length;
-    const contractCount = allEmployees.filter((e) => e.employmentType === "契約社員").length;
+    const regularCount = allEmployees.filter(
+      (e) => e.employmentType !== "契約社員",
+    ).length;
+    const contractCount = allEmployees.filter(
+      (e) => e.employmentType === "契約社員",
+    ).length;
 
     renderPage(
       req,
@@ -1176,7 +1180,8 @@ router.get("/hr/employees", requireLogin, isAdmin, async (req, res) => {
                             <tbody>
                                 ${allEmployees
                                   .map((e) => {
-                                    const isContract = e.employmentType === "契約社員";
+                                    const isContract =
+                                      e.employmentType === "契約社員";
                                     const bal = balMap[e._id.toString()];
                                     const leavePill = isContract
                                       ? `<span class="hrp-leave-pill" style="color:#0891b2;background:#ecfeff">🕒 利用 ${bal?.contractHourlyUsed || 0}h</span>`
@@ -1597,7 +1602,15 @@ router.get("/hr/edit/:id", requireLogin, async (req, res) => {
 router.post("/hr/edit/:id", requireLogin, async (req, res) => {
   try {
     const id = req.params.id;
-    const { name, department, position, joinDate, email, paidLeave, employmentType } = req.body;
+    const {
+      name,
+      department,
+      position,
+      joinDate,
+      email,
+      paidLeave,
+      employmentType,
+    } = req.body;
 
     // Employee を更新（paidLeave はスキーマにないので除外）
     await Employee.findByIdAndUpdate(id, {
@@ -2359,7 +2372,9 @@ router.post(
     slip.earlyLeaveCount = Number(
       req.body.earlyLeaveCount ?? slip.earlyLeaveCount ?? 0,
     );
-    slip.overtimeHours = Number(req.body.overtimeHours ?? slip.overtimeHours ?? 0);
+    slip.overtimeHours = Number(
+      req.body.overtimeHours ?? slip.overtimeHours ?? 0,
+    );
     slip.nightHours = Number(req.body.nightHours ?? slip.nightHours ?? 0);
     slip.holidayHours = Number(req.body.holidayHours ?? slip.holidayHours ?? 0);
     slip.holidayNightHours = Number(
@@ -4608,8 +4623,16 @@ router.get("/hr/daily-report/summary", requireLogin, async (req, res) => {
   const weekFrom = now.clone().subtract(7, "days").startOf("day").toDate();
   const monthFrom = now.clone().subtract(1, "month").startOf("month").toDate();
   const monthTo = now.clone().subtract(1, "month").endOf("month").toDate();
+  const todayFrom = now.clone().startOf("day").toDate();
+  const tomorrowFrom = now.clone().add(1, "day").startOf("day").toDate();
 
-  const [weekReports, monthReports, totalEmployees] = await Promise.all([
+  const [
+    weekReports,
+    monthReports,
+    totalEmployees,
+    todayEmployees,
+    todayReports,
+  ] = await Promise.all([
     DailyReport.find({ reportDate: { $gte: weekFrom } })
       .lean()
       .catch(() => []),
@@ -4617,6 +4640,17 @@ router.get("/hr/daily-report/summary", requireLogin, async (req, res) => {
       .lean()
       .catch(() => []),
     Employee.countDocuments({ isActive: { $ne: false } }).catch(() => 0),
+    Employee.find({
+      isActive: { $ne: false },
+      userId: { $exists: true, $ne: null },
+    })
+      .select("userId name department")
+      .lean()
+      .catch(() => []),
+    DailyReport.find({ reportDate: { $gte: todayFrom, $lt: tomorrowFrom } })
+      .select("userId")
+      .lean()
+      .catch(() => []),
   ]);
 
   const weekUniq = new Set(weekReports.map((r) => r.userId?.toString())).size;
@@ -4624,6 +4658,44 @@ router.get("/hr/daily-report/summary", requireLogin, async (req, res) => {
   const weekRate = totalEmployees
     ? Math.round((weekUniq / totalEmployees) * 100)
     : 0;
+  const todaySubmittedUsers = new Set(
+    todayReports.map((report) => String(report.userId)),
+  );
+  const departmentStats = new Map();
+  for (const employee of todayEmployees) {
+    const department = employee.department?.trim() || "未所属";
+    if (!departmentStats.has(department)) {
+      departmentStats.set(department, {
+        total: 0,
+        submitted: 0,
+        missingNames: [],
+      });
+    }
+    const stats = departmentStats.get(department);
+    stats.total++;
+    if (todaySubmittedUsers.has(String(employee.userId))) {
+      stats.submitted++;
+    } else {
+      stats.missingNames.push(employee.name || "名前未設定");
+    }
+  }
+  const departmentRows = [...departmentStats.entries()]
+    .sort(([a], [b]) => a.localeCompare(b, "ja"))
+    .map(([department, stats]) => {
+      const missingCount = stats.total - stats.submitted;
+      const missingRate = stats.total
+        ? Math.round((missingCount / stats.total) * 100)
+        : 0;
+      return `<tr>
+        <td>${escapeHtml(department)}</td>
+        <td>${stats.submitted} / ${stats.total}</td>
+        <td>${missingCount}</td>
+        <td>${missingRate}%</td>
+        <td>${stats.missingNames.map(escapeHtml).join("、") || "—"}</td>
+      </tr>`;
+    })
+    .join("");
+  const todayLabel = now.format("YYYY年M月D日");
   const hasApiKey = !!(
     process.env.OPENAI_API_KEY &&
     process.env.OPENAI_API_KEY !== "your_openai_api_key_here"
@@ -4786,6 +4858,26 @@ router.get("/hr/daily-report/summary", requireLogin, async (req, res) => {
         <div class="kpi-s">名がまだ未提出</div>
         <div class="kpi-bar"><div class="kpi-fill" style="width:${totalEmployees ? Math.round(((totalEmployees - weekUniq) / totalEmployees) * 100) : 0}%;background:linear-gradient(90deg,#f43f5e,#fb7185)"></div></div>
     </div>
+</div>
+
+<!-- 当日の日報提出状況 -->
+<div class="panel">
+  <div class="ph">
+    <div class="pt">📋 部署別の日報未提出状況</div>
+    <span style="font-size:12px;color:#64748b">${todayLabel}</span>
+  </div>
+  <div class="pb" style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:13px;text-align:left">
+      <thead><tr style="color:#64748b;border-bottom:1px solid #e2e8f0">
+        <th style="padding:9px">部署</th>
+        <th style="padding:9px">提出 / 対象</th>
+        <th style="padding:9px">未提出</th>
+        <th style="padding:9px">未提出率</th>
+        <th style="padding:9px">未提出者</th>
+      </tr></thead>
+      <tbody>${departmentRows || '<tr><td colspan="5" style="padding:14px;color:#64748b">対象社員はいません</td></tr>'}</tbody>
+    </table>
+  </div>
 </div>
 
 <!-- ──── AI要約（ストリーミング）パネル ──── -->
