@@ -23,6 +23,8 @@ const {
 const { GridFSBucket } = require("mongodb");
 const { renderPage } = require("../lib/renderPage");
 const { t } = require("../lib/i18n");
+const { canReadChatFile, filterRoomReaders } = require("../lib/chatHelpers");
+const { linkifyUrls } = require("../public/chat-text");
 
 const UPLOAD_DIR = path.join(__dirname, "../uploads/chat");
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -48,6 +50,61 @@ const chatUpload = multer({
   },
 });
 
+const chatFileUpload = multer({
+  storage: {
+    _handleFile(req, file, callback) {
+      const name = Buffer.from(file.originalname, "latin1").toString("utf8");
+      const filename = `${Date.now()}-${Math.round(Math.random() * 1e9)}${path.extname(name)}`;
+      const upload = getChatFileBucket().openUploadStream(filename, {
+        contentType: file.mimetype,
+        metadata: {
+          originalName: name,
+          uploadedBy: String(req.session.userId),
+        },
+      });
+      let size = 0;
+      let completed = false;
+      const fail = (error) => {
+        if (completed) return;
+        completed = true;
+        file.stream.unpipe(upload);
+        try {
+          upload.abort();
+        } catch {}
+        callback(error);
+      };
+      file.stream.on("data", (chunk) => {
+        size += chunk.length;
+      });
+      file.stream.once("error", fail);
+      upload.once("error", fail);
+      upload.once("finish", () => {
+        if (completed) return;
+        completed = true;
+        callback(null, { id: upload.id, filename, size });
+      });
+      file.stream.pipe(upload);
+    },
+    _removeFile(_req, file, callback) {
+      if (!file.id) return callback(null);
+      getChatFileBucket()
+        .delete(file.id)
+        .then(() => callback(null), callback);
+    },
+  },
+  limits: { fileSize: 20 * 1024 * 1024, files: 5 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (
+      /\.(jpg|jpeg|png|gif|webp|pdf|doc|docx|xls|xlsx|txt|zip|csv|mp4|mov|mp3|webm)$/.test(
+        ext,
+      )
+    )
+      return cb(null, true);
+    cb(new Error("対応していないファイル形式です"));
+  },
+});
+
 // ── スタンプ GridFS バケット（遅延初期化）────────────────────────────
 let _stampBucket = null;
 function getStampBucket() {
@@ -57,6 +114,16 @@ function getStampBucket() {
     });
   }
   return _stampBucket;
+}
+
+let _chatFileBucket = null;
+function getChatFileBucket() {
+  if (!_chatFileBucket) {
+    _chatFileBucket = new GridFSBucket(mongoose.connection.db, {
+      bucketName: "chatFiles",
+    });
+  }
+  return _chatFileBucket;
 }
 
 const stampMemUpload = multer({
@@ -82,7 +149,9 @@ function avatarInner(name, photo) {
     const safeName = String(name || "").replace(/"/g, "&quot;");
     return `<img src="${photo}" alt="${safeName}">`;
   }
-  return String(name || "?").charAt(0).toUpperCase();
+  return String(name || "?")
+    .charAt(0)
+    .toUpperCase();
 }
 
 function escHtml(s) {
@@ -125,18 +194,21 @@ function renderWithStamps(text, mentionNames) {
 // テキストをエスケープしつつ @名前 のメンション部分をハイライト用<span>で囲む
 function escAndMention(text, names) {
   const escaped = escHtml(text);
-  if (!names || !names.length) return escaped;
-  const pattern = names
-    .map((n) => escHtml(n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-  if (!pattern) return escaped;
-  const re = new RegExp("@(" + pattern + ")(?![\\w])", "g");
-  return escaped.replace(re, function (match, name) {
-    return '<span class="sc-mention">@' + name + "</span>";
-  });
+  let withMentions = escaped;
+  if (names && names.length) {
+    const pattern = names
+      .map((n) => escHtml(n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("|");
+    if (pattern) {
+      const re = new RegExp("@(" + pattern + ")(?![\\w])", "g");
+      withMentions = escaped.replace(re, function (match, name) {
+        return '<span class="sc-mention">@' + name + "</span>";
+      });
+    }
+  }
+  return linkifyUrls(withMentions);
 }
 
-// メンション候補（ユーザーID・表示名）を解決する
 // 氏名にスペース（全角含む）が入っている場合、スペース無し表記（@ジョンヘソク等）でも
 // マッチできるよう、スペース除去バージョンも候補名として追加する
 function expandNameVariants(name) {
@@ -877,21 +949,106 @@ router.post("/api/chat/status", requireLogin, async (req, res) => {
 router.post(
   "/api/chat/upload",
   requireLogin,
-  chatUpload.array("files", 5),
-  (req, res) => {
+  (req, res, next) => {
+    chatFileUpload.array("files", 5)(req, res, (err) => {
+      if (err) {
+        const message =
+          err.code === "LIMIT_FILE_SIZE"
+            ? "ファイルは20MB以下にしてください"
+            : err.message;
+        return res.status(400).json({ ok: false, error: message });
+      }
+      next();
+    });
+  },
+  async (req, res) => {
     try {
-      const files = (req.files || []).map((f) => ({
-        name: Buffer.from(f.originalname, "latin1").toString("utf8"),
-        url: "/uploads/chat/" + f.filename,
-        mimeType: f.mimetype,
-        size: f.size,
+      const files = (req.files || []).map((file) => ({
+        name: Buffer.from(file.originalname, "latin1").toString("utf8"),
+        url: `/api/chat/files/${file.id}`,
+        mimeType: file.mimetype,
+        size: file.size,
       }));
       res.json({ ok: true, files });
     } catch (e) {
-      res.status(500).json({ error: e.message });
+      console.error("[chat/upload]", e);
+      res
+        .status(500)
+        .json({ ok: false, error: "ファイルを保存できませんでした" });
     }
   },
 );
+
+router.get("/api/chat/files/:fileId", requireLogin, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.fileId))
+      return res.status(400).send("Invalid file ID");
+    const fileId = new mongoose.Types.ObjectId(req.params.fileId);
+    const fileUrl = `/api/chat/files/${fileId}`;
+    const message = await ChatMessage.findOne({ "attachments.url": fileUrl })
+      .select("fromUserId toUserId roomId")
+      .lean();
+    if (!message) return res.status(404).send("Not found");
+
+    const userId = String(req.session.userId);
+    const isRoomMember = message.roomId
+      ? await ChatRoom.exists({
+          _id: message.roomId,
+          members: oid(userId),
+        })
+      : false;
+    if (!canReadChatFile(message, userId, isRoomMember))
+      return res.status(403).send("Forbidden");
+
+    const bucket = getChatFileBucket();
+    const [file] = await bucket.find({ _id: fileId }).toArray();
+    if (!file) return res.status(404).send("Not found");
+    if (String(file.metadata?.uploadedBy) !== String(message.fromUserId))
+      return res.status(403).send("Forbidden");
+    res.set({
+      "Content-Type": file.contentType || "application/octet-stream",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store",
+      "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(file.metadata?.originalName || file.filename)}`,
+      "Accept-Ranges": "bytes",
+    });
+
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+      if (!match || !file.length)
+        return res
+          .status(416)
+          .set("Content-Range", `bytes */${file.length}`)
+          .end();
+      const start = Number(match[1] || 0);
+      const end = Math.min(
+        match[2] ? Number(match[2]) : file.length - 1,
+        file.length - 1,
+      );
+      if (start > end || start >= file.length)
+        return res
+          .status(416)
+          .set("Content-Range", `bytes */${file.length}`)
+          .end();
+      res.status(206).set({
+        "Content-Range": `bytes ${start}-${end}/${file.length}`,
+        "Content-Length": String(end - start + 1),
+      });
+      return bucket
+        .openDownloadStream(fileId, { start, end: end + 1 })
+        .pipe(res);
+    }
+
+    res.set("Content-Length", String(file.length));
+    bucket.openDownloadStream(fileId).pipe(res);
+  } catch (e) {
+    console.error("[chat/files]", e);
+    if (!res.headersSent)
+      res.status(500).send("ファイルを取得できませんでした");
+    else res.destroy(e);
+  }
+});
 
 router.post("/api/chat/send", requireLogin, async (req, res) => {
   try {
@@ -1176,6 +1333,12 @@ router.post("/api/chat/read", requireLogin, async (req, res) => {
     if (!msg) return res.json({ ok: false });
     const uid = req.session.userId;
     if (msg.roomId) {
+      const isMember = await ChatRoom.exists({
+        _id: msg.roomId,
+        members: oid(uid),
+      });
+      if (!isMember) return res.status(403).json({ ok: false });
+      if (String(msg.fromUserId) === String(uid)) return res.json({ ok: true });
       if (!msg.readBy.some((r) => String(r.userId) === String(uid))) {
         msg.readBy.push({ userId: uid, readAt: new Date() });
         await msg.save();
@@ -1183,7 +1346,9 @@ router.post("/api/chat/read", requireLogin, async (req, res) => {
           global.io.to("r_" + String(msg.roomId)).emit("read_receipt", {
             msgId: String(msgId),
             userId: String(uid),
-            count: msg.readBy.length,
+            count: msg.readBy.filter(
+              (reader) => String(reader.userId) !== String(msg.fromUserId),
+            ).length,
           });
       }
     } else if (String(msg.toUserId) === String(uid) && !msg.read) {
@@ -1198,6 +1363,58 @@ router.post("/api/chat/read", requireLogin, async (req, res) => {
     res.json({ ok: true });
   } catch (e) {
     res.status(500).json({ error: e.message });
+  }
+});
+
+router.get("/api/chat/msg/:id/readers", requireLogin, async (req, res) => {
+  try {
+    const message = await ChatMessage.findById(req.params.id)
+      .select("roomId fromUserId readBy")
+      .lean();
+    if (!message || !message.roomId)
+      return res.status(404).json({ ok: false, error: "対象が見つかりません" });
+
+    const room = await ChatRoom.findOne({
+      _id: message.roomId,
+      members: oid(req.session.userId),
+    })
+      .select("members")
+      .lean();
+    if (!room) return res.status(403).json({ ok: false });
+
+    const readBy = filterRoomReaders(
+      message.readBy,
+      room.members,
+      message.fromUserId,
+    );
+    const readerIds = readBy.map((entry) => entry.userId);
+    const [users, employees] = await Promise.all([
+      User.find({ _id: { $in: readerIds } })
+        .select("username")
+        .lean(),
+      Employee.find({ userId: { $in: readerIds } })
+        .select("userId name")
+        .lean(),
+    ]);
+    const userNames = new Map(
+      users.map((user) => [String(user._id), user.username]),
+    );
+    const employeeNames = new Map(
+      employees.map((employee) => [String(employee.userId), employee.name]),
+    );
+    const readers = readBy
+      .map((entry) => ({
+        userId: String(entry.userId),
+        name:
+          employeeNames.get(String(entry.userId)) ||
+          userNames.get(String(entry.userId)) ||
+          "不明",
+        readAt: entry.readAt,
+      }))
+      .sort((a, b) => new Date(a.readAt || 0) - new Date(b.readAt || 0));
+    res.json({ ok: true, readers });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
   }
 });
 
@@ -1995,7 +2212,8 @@ ${buildCallOverlay()}
 <script type="application/json" id="sc-init">${JSON.stringify(clientData)}</script>
 <script src="/socket.io/socket.io.js"></script>
 <script src="/call-sounds.js"></script>
-<script src="/chat-app.js?v=25"></script>
+<script src="/chat-text.js?v=1"></script>
+<script src="/chat-app.js?v=30"></script>
 <script>
 function openChatSidebar(){
   document.querySelector('.sc-side').classList.add('mobile-open');
@@ -2520,20 +2738,22 @@ function buildMessagesHtml(data) {
     let readBadge = "";
     if (!isRoom && isMine) {
       readBadge = m.read
-        ? '<span class="sc-read read" data-read="' + m._id + '">✓✓ 既読</span>'
-        : '<span class="sc-read unread" data-read="' +
-          m._id +
-          '">✓ 未読</span>';
+        ? '<span class="sc-read read" data-read="' + m._id + '">✓ 既読</span>'
+        : '<span class="sc-read unread" data-read="' + m._id + '">未読</span>';
     } else if (isRoom && isMine) {
-      const rc = (m.readBy || []).length;
+      const rc = (m.readBy || []).filter(
+        (reader) => String(reader.userId) !== String(m.fromUserId),
+      ).length;
       readBadge =
-        rc > 0
-          ? '<span class="sc-read read" data-read="' +
-            m._id +
-            '">既読 ' +
-            rc +
-            "</span>"
-          : '<span class="sc-read unread" data-read="' + m._id + '"></span>';
+        '<button type="button" class="sc-read read sc-readers-trigger" data-read="' +
+        m._id +
+        '" onclick="chatApp.showReaders(\'' +
+        m._id +
+        '\')" aria-label="既読者 ' +
+        rc +
+        '人を表示">既読 ' +
+        rc +
+        "</button>";
     }
     const safeContent = escHtml(m.content || "")
       .replace(/'/g, "\\x27")
@@ -3066,10 +3286,28 @@ html, body { overflow: hidden !important; }
 .sc-ts-hover{position:absolute;left:20px;top:50%;transform:translateY(-50%);width:36px;text-align:center;font-size:.64rem;color:var(--c-text-muted);opacity:0;pointer-events:none}
 .sc-msg-cont:hover .sc-ts-hover{opacity:1}
 .sc-msg-text{font-size:.875rem;color:var(--c-text-primary);line-height:1.65;word-break:break-word;white-space:pre-wrap}
+.sc-msg-text a{color:var(--c-accent);text-decoration:underline;overflow-wrap:anywhere}
 .sc-msg-text[contenteditable="true"]{background:#fffbeb;border:1.5px solid var(--c-amber);border-radius:var(--radius-sm);padding:4px 8px;outline:none}
 .sc-edited{font-size:.66rem;color:var(--c-text-muted);margin-left:4px}
 .sc-read{font-size:.67rem;display:block;text-align:right;min-height:14px;margin-top:1px}
 .sc-read.read{color:var(--c-accent)}.sc-read.unread{color:var(--c-text-muted)}
+.sc-readers-trigger{border:0;background:transparent;padding:0;cursor:pointer;font:inherit}
+.sc-readers-dialog{border:0;border-radius:8px;padding:0;width:min(360px,calc(100vw - 32px));max-height:70vh;box-shadow:0 16px 48px rgba(15,23,42,.22);color:var(--c-text-primary)}
+.sc-readers-dialog::backdrop{background:rgba(15,23,42,.38)}
+.sc-readers-panel{padding:18px 20px;max-height:70vh;overflow:auto;background:var(--c-main-surface)}
+.sc-readers-header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--c-border);padding-bottom:10px}
+.sc-readers-header h2{margin:0;font-size:16px}
+.sc-readers-close{border:0;background:transparent;font-size:22px;cursor:pointer;color:var(--c-text-muted)}
+.sc-readers-list{list-style:none;padding:0;margin:8px 0 0}
+.sc-readers-list li{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--c-border);font-size:14px}
+.sc-readers-list li:last-child{border-bottom:0}
+.sc-readers-list time{color:var(--c-text-muted);font-size:12px;white-space:nowrap}
+.sc-readers-popover{position:fixed;z-index:10000;padding:10px 12px;background:var(--c-main-surface);border:1px solid var(--c-border);border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.18);color:var(--c-text-primary);font-size:13px;pointer-events:auto}
+.sc-readers-popover-title{font-weight:700;padding-bottom:7px;border-bottom:1px solid var(--c-border)}
+.sc-readers-popover-body{max-height:220px;overflow:auto}
+.sc-readers-popover-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:7px 0;border-bottom:1px solid var(--c-border)}
+.sc-readers-popover-row:last-child{border-bottom:0}
+.sc-readers-popover-row time{color:var(--c-text-muted);font-size:11px;white-space:nowrap}
 .sc-reply-quote{display:flex;align-items:stretch;gap:8px;margin-bottom:5px;max-width:440px;background:var(--c-main-surface);border-radius:0 var(--radius-sm) var(--radius-sm) 0;padding:4px 10px 4px 0;overflow:hidden}
 .sc-reply-stripe{width:3px;border-radius:3px;background:var(--c-accent);flex-shrink:0}
 .sc-reply-quote span{font-size:.76rem;color:var(--c-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 0 0 8px}

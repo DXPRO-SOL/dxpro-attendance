@@ -88,9 +88,7 @@
   // アバター丸：登録写真があれば画像、なければイニシャル
   function avatarHtml(name, photo) {
     if (photo) {
-      return (
-        '<img src="' + esc(photo) + '" alt="' + esc(name || "") + '">'
-      );
+      return '<img src="' + esc(photo) + '" alt="' + esc(name || "") + '">';
     }
     return esc((name || "?").charAt(0).toUpperCase());
   }
@@ -111,6 +109,9 @@
   let pendingFiles = []; // { file, dataUrl?, name }
   let pendingSticker = null; // { url, name } 送信待ちスタンプ
   let stampCache = null; // スタンプ一覧キャッシュ
+  let readersPopover = null;
+  let readersPopoverTimer = null;
+  let readersPopoverRequest = 0;
   let typingTimer = null;
   let autoStatusTimer = null;
   let autoBreakTimer = null;
@@ -209,6 +210,9 @@
     if (msg.fromUserId !== MY_ID && window.CallSounds) CallSounds.playReceive();
     // DM受信→既読マーク
     if (MODE === "dm" && msg.fromUserId === TARGET_ID) {
+      markRead(msg._id);
+    }
+    if (MODE === "room" && msg.fromUserId !== MY_ID) {
       markRead(msg._id);
     }
   });
@@ -316,11 +320,12 @@
     if (!badge) return;
     if (count !== undefined) {
       // グループ
-      badge.textContent = count > 0 ? "既読 " + count : "";
-      badge.className = "sc-read" + (count > 0 ? " read" : " unread");
+      badge.textContent = "既読 " + count;
+      badge.className = "sc-read read sc-readers-trigger";
+      badge.setAttribute("aria-label", "既読者 " + count + "人を表示");
     } else {
       // DM
-      badge.textContent = "✓✓ 既読";
+      badge.textContent = "✓ 既読";
       badge.className = "sc-read read";
     }
   });
@@ -520,11 +525,13 @@
       : "";
     const attachHtml = buildAttachHtml(msg.attachments || [], msg._id);
     const readBadge = isMine
-      ? '<span class="sc-read unread" data-read="' +
-        msg._id +
-        '">' +
-        (MODE === "dm" ? "✓ 未読" : "") +
-        "</span>"
+      ? MODE === "dm"
+        ? '<span class="sc-read unread" data-read="' + msg._id + '">未読</span>'
+        : '<button type="button" class="sc-read read sc-readers-trigger" data-read="' +
+          msg._id +
+          '" onclick="chatApp.showReaders(\'' +
+          msg._id +
+          '\')" aria-label="既読者を表示">既読 0</button>'
       : "";
     const toolbar = buildToolbar(msg._id, isMine, msg.content || "");
 
@@ -707,7 +714,6 @@
     if (!content && !pendingFiles.length) return;
 
     closeMentionDropdown();
-    input.innerHTML = "";
     if (sendBtn) sendBtn.disabled = true;
 
     // ファイルアップロード
@@ -718,14 +724,20 @@
       try {
         const r = await fetch("/api/chat/upload", { method: "POST", body: fd });
         const j = await r.json();
-        if (j.ok) attachments = j.files;
+        if (!r.ok || !j.ok)
+          throw new Error(j.error || "ファイルを送信できませんでした");
+        attachments = j.files || [];
       } catch (e) {
         console.error("Upload error", e);
+        alert(e.message || "ファイルを送信できませんでした");
+        if (sendBtn) sendBtn.disabled = false;
+        return;
       }
       pendingFiles = [];
       const preview = document.getElementById("sc-file-preview");
       if (preview) preview.innerHTML = "";
     }
+    input.innerHTML = "";
 
     const body = {
       content,
@@ -759,6 +771,176 @@
       body: JSON.stringify({ msgId }),
     }).catch(() => {});
   }
+
+  async function showReaders(msgId) {
+    if (MODE !== "room") return;
+    let dialog = document.getElementById("sc-readers-dialog");
+    if (!dialog) {
+      dialog = document.createElement("dialog");
+      dialog.id = "sc-readers-dialog";
+      dialog.className = "sc-readers-dialog";
+      dialog.innerHTML = `<div class="sc-readers-panel"><div class="sc-readers-header"><h2>既読者</h2><button type="button" class="sc-readers-close" aria-label="閉じる">×</button></div><ul class="sc-readers-list"></ul></div>`;
+      dialog
+        .querySelector(".sc-readers-close")
+        .addEventListener("click", () => dialog.close());
+      dialog.addEventListener("click", (event) => {
+        if (event.target === dialog) dialog.close();
+      });
+      document.body.appendChild(dialog);
+    }
+
+    const list = dialog.querySelector(".sc-readers-list");
+    list.textContent = "読み込み中...";
+    if (!dialog.open) dialog.showModal();
+    try {
+      const response = await fetch(
+        "/api/chat/msg/" + encodeURIComponent(msgId) + "/readers",
+      );
+      const result = await response.json();
+      if (!response.ok || !result.ok)
+        throw new Error(result.error || "取得に失敗しました");
+      list.replaceChildren();
+      const readers = result.readers || [];
+      if (!readers.length) {
+        const empty = document.createElement("li");
+        empty.textContent = "まだ既読者はいません";
+        list.appendChild(empty);
+        return;
+      }
+      readers.forEach((reader) => {
+        const item = document.createElement("li");
+        const name = document.createElement("span");
+        name.textContent = reader.name;
+        item.appendChild(name);
+        if (reader.readAt) {
+          const time = document.createElement("time");
+          time.dateTime = reader.readAt;
+          time.textContent = new Date(reader.readAt).toLocaleString("ja-JP");
+          item.appendChild(time);
+        }
+        list.appendChild(item);
+      });
+    } catch (error) {
+      list.textContent = error.message || "既読者を取得できませんでした";
+    }
+  }
+
+  function scheduleHideReadersPopover() {
+    clearTimeout(readersPopoverTimer);
+    readersPopoverTimer = setTimeout(() => {
+      readersPopover?.remove();
+      readersPopover = null;
+    }, 180);
+  }
+
+  function positionReadersPopover(button, popover) {
+    const rect = button.getBoundingClientRect();
+    const width = Math.min(300, window.innerWidth - 24);
+    const left = Math.max(
+      12,
+      Math.min(rect.right - width, window.innerWidth - width - 12),
+    );
+    popover.style.width = width + "px";
+    popover.style.left = left + "px";
+    popover.style.top = rect.bottom + 8 + "px";
+    if (popover.getBoundingClientRect().bottom > window.innerHeight - 8) {
+      popover.style.top =
+        Math.max(8, rect.top - popover.offsetHeight - 8) + "px";
+    }
+  }
+
+  function renderReadersPopover(readers) {
+    const body = readersPopover?.querySelector(".sc-readers-popover-body");
+    if (!body) return;
+    body.replaceChildren();
+    if (!readers.length) {
+      body.textContent = "まだ既読者はいません";
+      return;
+    }
+    readers.forEach((reader) => {
+      const row = document.createElement("div");
+      row.className = "sc-readers-popover-row";
+      const name = document.createElement("span");
+      name.textContent = reader.name;
+      row.appendChild(name);
+      if (reader.readAt) {
+        const time = document.createElement("time");
+        time.dateTime = reader.readAt;
+        time.textContent = new Date(reader.readAt).toLocaleString("ja-JP");
+        row.appendChild(time);
+      }
+      body.appendChild(row);
+    });
+  }
+
+  async function showReadersPopover(button) {
+    if (MODE !== "room" || !button.dataset.read) return;
+    clearTimeout(readersPopoverTimer);
+    if (!readersPopover) {
+      readersPopover = document.createElement("div");
+      readersPopover.id = "sc-readers-popover";
+      readersPopover.className = "sc-readers-popover";
+      readersPopover.setAttribute("role", "tooltip");
+      readersPopover.innerHTML =
+        '<div class="sc-readers-popover-title">既読者</div><div class="sc-readers-popover-body">読み込み中...</div>';
+      readersPopover.addEventListener("pointerenter", () =>
+        clearTimeout(readersPopoverTimer),
+      );
+      readersPopover.addEventListener(
+        "pointerleave",
+        scheduleHideReadersPopover,
+      );
+      document.body.appendChild(readersPopover);
+    }
+
+    const msgId = button.dataset.read;
+    const needsFetch = readersPopover.dataset.messageId !== msgId;
+    if (needsFetch) {
+      readersPopover.dataset.messageId = msgId;
+      readersPopover.querySelector(".sc-readers-popover-body").textContent =
+        "読み込み中...";
+    }
+    button.setAttribute("aria-describedby", readersPopover.id);
+    positionReadersPopover(button, readersPopover);
+    if (!needsFetch) return;
+
+    const requestId = ++readersPopoverRequest;
+    try {
+      const response = await fetch(
+        "/api/chat/msg/" + encodeURIComponent(msgId) + "/readers",
+      );
+      const result = await response.json();
+      if (!response.ok || !result.ok)
+        throw new Error(result.error || "取得に失敗しました");
+      if (requestId !== readersPopoverRequest || !readersPopover) return;
+      renderReadersPopover(result.readers || []);
+      positionReadersPopover(button, readersPopover);
+    } catch (error) {
+      if (requestId !== readersPopoverRequest || !readersPopover) return;
+      const body = readersPopover.querySelector(".sc-readers-popover-body");
+      body.textContent = error.message || "既読者を取得できませんでした";
+    }
+  }
+
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch") return;
+    const button = event.target.closest(".sc-readers-trigger");
+    if (!button || button.contains(event.relatedTarget)) return;
+    showReadersPopover(button);
+  });
+  document.addEventListener("pointerout", (event) => {
+    const button = event.target.closest(".sc-readers-trigger");
+    if (button && !button.contains(event.relatedTarget))
+      scheduleHideReadersPopover();
+  });
+  document.addEventListener("focusin", (event) => {
+    const button = event.target.closest(".sc-readers-trigger");
+    if (button) showReadersPopover(button);
+  });
+  document.addEventListener("focusout", (event) => {
+    if (event.target.closest(".sc-readers-trigger"))
+      scheduleHideReadersPopover();
+  });
 
   // ページ表示時に未読メッセージを既読化（最後のメッセージ）
   if (MODE !== "home") {
@@ -855,7 +1037,11 @@
     if (node.nodeType !== Node.TEXT_NODE) return null; // チップ直後などは次回の入力で再評価
     const offset = range.endOffset;
     const localText = node.textContent.slice(0, offset);
-    if (!new RegExp("@" + m[2].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$").test(localText))
+    if (
+      !new RegExp("@" + m[2].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$").test(
+        localText,
+      )
+    )
       return null;
     return {
       containerEl,
@@ -962,7 +1148,8 @@
   // バックスペース1回で丸ごと消え、途中編集で壊れることがない。
   function buildMentionChip(cand) {
     const chip = document.createElement("span");
-    chip.className = "sc-mention-chip" + (cand.id === "all" ? " sc-mention-chip-all" : "");
+    chip.className =
+      "sc-mention-chip" + (cand.id === "all" ? " sc-mention-chip-all" : "");
     chip.contentEditable = "false";
     chip.dataset.userId = cand.id;
     chip.dataset.mentionName = cand.name;
@@ -2059,14 +2246,16 @@
   // @名前 のメンション部分をハイライト表示するspanで囲む（esc済みテキストを返す）
   function escAndMention(text, names) {
     const escaped = esc(text);
-    const list = (names || []).filter(Boolean).sort((a, b) => b.length - a.length);
-    if (!list.length) return escaped;
+    const list = (names || [])
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    if (!list.length) return linkifyUrls(escaped);
     const pattern = list
       .map((n) => esc(n).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
       .join("|");
-    if (!pattern) return escaped;
+    if (!pattern) return linkifyUrls(escaped);
     const re = new RegExp("@(" + pattern + ")(?![\\w])", "g");
-    return escaped.replace(re, function (match, name) {
+    const withMentions = escaped.replace(re, function (match, name) {
       const isMe = name === MY_NAME;
       return (
         '<span class="sc-mention' +
@@ -2076,6 +2265,11 @@
         "</span>"
       );
     });
+    return linkifyUrls(withMentions);
+  }
+
+  function linkifyUrls(html) {
+    return window.ChatText.linkifyUrls(html);
   }
 
   // [stamp:URL:NAME] をインライン <img> に変換（絵文字と同じインライン表示）
@@ -2120,10 +2314,7 @@
         result += "[stamp:" + url + ":" + name + "]";
       } else if (node.nodeName === "BR") {
         result += "\n";
-      } else if (
-        node.classList &&
-        node.classList.contains("sc-mention-chip")
-      ) {
+      } else if (node.classList && node.classList.contains("sc-mention-chip")) {
         result += "@" + (node.dataset.mentionName || node.textContent.slice(1));
       } else {
         result += node.innerText || node.textContent || "";
@@ -4618,6 +4809,7 @@
     openCallSummaryModal,
     closeCallSummaryModal,
     startCallTranscription,
+    showReaders,
     generateCallSummary,
     saveCallSummary,
     copyCallSummary,
