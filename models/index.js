@@ -15,6 +15,7 @@ const UserSchema = new mongoose.Schema({
   twoFactorCode: { type: String, default: "" }, // ログイン時のワンタイムコード
   twoFactorExpires: { type: Date, default: null }, // コード有効期限
   twoFactorAttempts: { type: Number, default: 0 }, // コード入力失敗回数
+  twoFactorExempt: { type: Boolean, default: false }, // trueの場合、2FAを常にスキップする
   trustedDevices: {
     type: [
       {

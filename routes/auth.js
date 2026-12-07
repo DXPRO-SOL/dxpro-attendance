@@ -1191,6 +1191,20 @@ router.post("/login", async (req, res) => {
       return res.redirect("/login?error=invalid_password");
     }
 
+    // ── 2段階認証（2FA）: 常時免除ユーザーかどうかを確認 ──
+    if (user.twoFactorExempt) {
+      await establishSession(req, user);
+      await writeAuditLog(req, {
+        action: "login",
+        category: "auth",
+        detail: `ログイン成功（2FA免除ユーザー / 管理者: ${user.isAdmin ? "はい" : "いいえ"}）`,
+        userId: user._id,
+        username: user.username,
+      });
+      console.log("ログイン成功（2FA免除ユーザー）:", user.username);
+      return res.redirect("/dashboard");
+    }
+
     // ── 2段階認証（2FA）: 信頼済みデバイスかどうかを確認 ──
     const cookies = parseCookies(req);
     const deviceToken = cookies[DEVICE_COOKIE];
