@@ -17,13 +17,24 @@ function fmt(d) {
 router.get('/poll', requireLogin, async (req, res) => {
   const lang = (req.session && req.session.lang) ? req.session.lang : 'ja';
   try {
-    const polls = await Poll.find({}).sort({ createdAt: -1 }).limit(100).lean();
+    const filter = (req.query.filter || 'all').toString();
+    const query = {};
+    if (filter === 'open') query.status = 'open';
+    else if (filter === 'closed') query.status = 'closed';
+    else if (filter === 'mine') query.creatorId = req.session.userId;
+
+    const polls = await Poll.find(query).sort({ createdAt: -1 }).limit(200).lean();
     const userIds = [...new Set(polls.map(p => String(p.creatorId)))];
     const users = await User.find({ _id: { $in: userIds } }).select('name username').lean();
     const nameMap = {};
     users.forEach(u => { nameMap[String(u._id)] = u.name || u.username || ''; });
 
-    const rows = polls.map(p => {
+    let filteredPolls = polls;
+    if (filter === 'not_voted') {
+      filteredPolls = polls.filter(p => !(p.options || []).some(o => (o.votedBy || []).some(id => String(id) === String(req.session.userId))));
+    }
+
+    const rows = filteredPolls.map(p => {
       const totalVotes = (p.options || []).reduce((s, o) => s + (o.votedBy || []).length, 0);
       const myVoted = (p.options || []).some(o => (o.votedBy || []).some(id => String(id) === String(req.session.userId)));
       return `
@@ -39,6 +50,15 @@ router.get('/poll', requireLogin, async (req, res) => {
         </tr>`;
     }).join('');
 
+    const tabs = [
+      { key: 'all', label: 'すべて' },
+      { key: 'open', label: '受付中' },
+      { key: 'closed', label: '締切済み' },
+      { key: 'not_voted', label: '未回答' },
+      { key: 'mine', label: '自分が作成' },
+    ];
+    const tabsHtml = tabs.map(tb => `<a href="/poll?filter=${tb.key}" class="pl-tab ${filter === tb.key ? 'pl-tab-active' : ''}">${tb.label}</a>`).join('');
+
     renderPage(req, res, t('poll.list_title', lang) || '投票', t('poll.list_heading', lang) || '投票一覧', `
       <style>
         .pl-wrap{max-width:1100px;margin:0 auto}
@@ -47,6 +67,9 @@ router.get('/poll', requireLogin, async (req, res) => {
         .pl-sub{color:#6b7280;font-size:13px;margin-top:4px}
         .pl-btn{display:inline-flex;align-items:center;gap:7px;padding:10px 20px;border-radius:10px;font-size:14px;font-weight:700;border:none;cursor:pointer;text-decoration:none;background:linear-gradient(90deg,#0b5fff,#184df2);color:#fff;box-shadow:0 6px 18px rgba(11,95,255,.25)}
         .pl-btn:hover{opacity:.9}
+        .pl-tabs{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+        .pl-tab{padding:8px 16px;border-radius:999px;font-size:13px;font-weight:700;color:#6b7280;background:#fff;border:1.5px solid #e5e7eb;text-decoration:none}
+        .pl-tab-active{background:#0b5fff;color:#fff;border-color:#0b5fff}
         .pl-card{background:#fff;border-radius:16px;box-shadow:0 8px 40px rgba(11,36,64,.08);overflow:auto}
         table.pl-table{width:100%;border-collapse:collapse;font-size:13.5px}
         table.pl-table th{background:#f7fbff;color:#374151;font-weight:700;padding:12px 14px;text-align:left;white-space:nowrap}
@@ -66,12 +89,13 @@ router.get('/poll', requireLogin, async (req, res) => {
           </div>
           <a href="/poll/new" class="pl-btn">➕ 新規投票を作成</a>
         </div>
+        <div class="pl-tabs">${tabsHtml}</div>
         <div class="pl-card">
-          ${polls.length ? `
+          ${rows ? `
           <table class="pl-table">
             <thead><tr><th>タイトル</th><th>作成者</th><th>選択肢数</th><th>投票数</th><th>締切</th><th>状態</th><th>自分の回答</th><th>作成日時</th></tr></thead>
             <tbody>${rows}</tbody>
-          </table>` : `<div class="pl-empty">まだ投票がありません。「新規投票を作成」から作成してください。</div>`}
+          </table>` : `<div class="pl-empty">該当する投票がありません。</div>`}
         </div>
       </div>
     `);
@@ -92,22 +116,42 @@ router.get('/poll/new', requireLogin, (req, res) => {
       .pn-card-head h2{margin:0;font-size:20px;font-weight:800}
       .pn-card-head p{margin:6px 0 0;opacity:.75;font-size:13px}
       .pn-card-body{padding:32px}
-      .pn-field{margin-bottom:22px}
+      .pn-field{margin-bottom:24px}
       .pn-label{display:block;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#6b7280;margin-bottom:8px}
-      .pn-input,.pn-textarea{width:100%;padding:11px 14px;border:1.5px solid #e5e7eb;border-radius:10px;font-size:14px;font-family:inherit;background:#fafafa;box-sizing:border-box}
-      .pn-input:focus,.pn-textarea:focus{border-color:#0b5fff;box-shadow:0 0 0 3px rgba(11,95,255,.1);outline:none;background:#fff}
+      .pn-hint{font-size:12px;color:#9ca3af;margin-top:6px}
+      .pn-input,.pn-textarea,.pn-select{width:100%;padding:11px 14px;border:1.5px solid #e5e7eb;border-radius:10px;font-size:14px;font-family:inherit;background:#fafafa;box-sizing:border-box}
+      .pn-input:focus,.pn-textarea:focus,.pn-select:focus{border-color:#0b5fff;box-shadow:0 0 0 3px rgba(11,95,255,.1);outline:none;background:#fff}
       .pn-textarea{resize:vertical;min-height:90px}
-      .pn-opt-row{display:flex;gap:8px;margin-bottom:10px}
+
+      .pn-quickadd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#f7fbff;border:1.5px dashed #c7dcff;border-radius:12px;padding:12px;margin-bottom:14px}
+      .pn-quickadd input[type=date],.pn-quickadd input[type=time]{padding:9px 10px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px;background:#fff}
+      .pn-quickadd-btn{background:linear-gradient(90deg,#0b5fff,#184df2);color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:700;font-size:13px;cursor:pointer;white-space:nowrap}
+      .pn-quickadd-label{font-size:12px;color:#6b7280;font-weight:700;margin-right:2px}
+
+      .pn-opt-list{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+      .pn-opt-row{display:flex;gap:8px;align-items:center}
       .pn-opt-row .pn-input{flex:1}
-      .pn-opt-remove{background:#fdecec;color:#c0392b;border:none;border-radius:10px;padding:0 14px;font-weight:700;cursor:pointer}
+      .pn-opt-handle{color:#cbd5e1;font-size:13px;cursor:grab;user-select:none;width:16px;text-align:center}
+      .pn-opt-remove{background:#fdecec;color:#c0392b;border:none;border-radius:10px;width:36px;height:40px;flex:0 0 auto;font-weight:700;cursor:pointer;font-size:14px}
       .pn-add-opt{background:#eef4ff;color:#0b5fff;border:none;border-radius:10px;padding:9px 16px;font-weight:700;cursor:pointer;font-size:13px}
+
       .pn-row{display:grid;grid-template-columns:1fr 1fr;gap:18px}
-      .pn-checkrow{display:flex;align-items:center;gap:8px;font-size:14px;color:#374151;margin-bottom:10px}
-      .pn-foot{display:flex;justify-content:flex-end;gap:10px;padding-top:12px;border-top:1px solid #f1f5f9;margin-top:10px}
+
+      .pn-switchcard{display:flex;align-items:center;justify-content:space-between;gap:16px;background:#f9fafb;border:1.5px solid #eef0f3;border-radius:12px;padding:14px 16px;margin-bottom:10px}
+      .pn-switchcard-text{font-size:13.5px;font-weight:700;color:#1f2937}
+      .pn-switchcard-sub{font-size:12px;color:#9ca3af;font-weight:500;margin-top:2px}
+      .pn-switch{position:relative;display:inline-block;width:44px;height:24px;flex:0 0 auto}
+      .pn-switch input{opacity:0;width:0;height:0}
+      .pn-switch-slider{position:absolute;inset:0;background:#d1d5db;border-radius:999px;cursor:pointer;transition:.2s}
+      .pn-switch-slider::before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+      .pn-switch input:checked + .pn-switch-slider{background:#0b5fff}
+      .pn-switch input:checked + .pn-switch-slider::before{transform:translateX(20px)}
+
+      .pn-foot{display:flex;justify-content:flex-end;gap:10px;padding-top:16px;border-top:1px solid #f1f5f9;margin-top:6px}
       .pn-btn{display:inline-flex;align-items:center;gap:7px;padding:10px 22px;border-radius:10px;font-size:14px;font-weight:700;border:none;cursor:pointer;text-decoration:none}
       .pn-btn-primary{background:linear-gradient(90deg,#0b5fff,#184df2);color:#fff;box-shadow:0 6px 18px rgba(11,95,255,.25)}
       .pn-btn-ghost{background:#f1f5f9;color:#374151}
-      @media(max-width:640px){.pn-wrap{margin:0}.pn-card-head,.pn-card-body{padding:18px 16px}.pn-row{grid-template-columns:1fr}}
+      @media(max-width:640px){.pn-wrap{margin:0}.pn-card-head,.pn-card-body{padding:18px 16px}.pn-row{grid-template-columns:1fr}.pn-quickadd{flex-direction:column;align-items:stretch}}
     </style>
     <div class="pn-wrap">
       <div class="pn-card">
@@ -127,20 +171,41 @@ router.get('/poll/new', requireLogin, (req, res) => {
             </div>
             <div class="pn-field">
               <label class="pn-label">選択肢（日程など）</label>
-              <div id="optWrap">
-                <div class="pn-opt-row"><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/20(金) 19:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
-                <div class="pn-opt-row"><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/22(日) 18:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
+
+              <div class="pn-quickadd">
+                <span class="pn-quickadd-label">📅 日程から追加:</span>
+                <input type="date" id="qaDate" lang="ja">
+                <input type="time" id="qaTime" value="19:00" lang="ja">
+                <button type="button" class="pn-quickadd-btn" id="qaAddBtn">この日程を選択肢に追加</button>
               </div>
-              <button type="button" class="pn-add-opt" id="addOptBtn">➕ 選択肢を追加</button>
+
+              <div class="pn-opt-list" id="optWrap">
+                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/20(金) 19:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
+                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/22(日) 18:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
+              </div>
+              <button type="button" class="pn-add-opt" id="addOptBtn">➕ 自由入力で選択肢を追加</button>
+              <div class="pn-hint">「日程から追加」で候補日を素早く追加するか、自由入力で任意のテキストを選択肢にできます（場所・企画案なども可）。</div>
             </div>
             <div class="pn-row">
               <div class="pn-field">
                 <label class="pn-label">締切（任意）</label>
-                <input type="datetime-local" name="deadline" class="pn-input">
+                <input type="datetime-local" name="deadline" class="pn-input" lang="ja">
+              </div>
+              <div class="pn-field">
+                <label class="pn-label">回答方式</label>
+                <select name="allowMultiple" class="pn-select">
+                  <option value="1" selected>複数の選択肢に投票できる（日程調査向け）</option>
+                  <option value="">1つだけ選択できる</option>
+                </select>
               </div>
             </div>
-            <div class="pn-checkrow"><input type="checkbox" name="allowMultiple" value="1" checked id="allowMultiple"><label for="allowMultiple">複数の選択肢に投票できるようにする</label></div>
-            <div class="pn-checkrow"><input type="checkbox" name="isAnonymous" value="1" id="isAnonymous"><label for="isAnonymous">匿名投票にする（誰が投票したか非表示）</label></div>
+            <div class="pn-switchcard">
+              <div>
+                <div class="pn-switchcard-text">匿名投票にする</div>
+                <div class="pn-switchcard-sub">ONにすると誰が投票したかは表示されません（集計のみ表示）</div>
+              </div>
+              <label class="pn-switch"><input type="checkbox" name="isAnonymous" value="1" id="isAnonymous"><span class="pn-switch-slider"></span></label>
+            </div>
             <div class="pn-foot">
               <a href="/poll" class="pn-btn pn-btn-ghost">キャンセル</a>
               <button type="submit" class="pn-btn pn-btn-primary">🚀 作成する</button>
@@ -150,12 +215,25 @@ router.get('/poll/new', requireLogin, (req, res) => {
       </div>
     </div>
     <script>
-      document.getElementById('addOptBtn').addEventListener('click', function(){
-        const wrap = document.getElementById('optWrap');
+      function pnMakeOptRow(value){
         const row = document.createElement('div');
         row.className = 'pn-opt-row';
-        row.innerHTML = '<input type="text" name="options[]" class="pn-input" placeholder="選択肢を入力"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button>';
-        wrap.appendChild(row);
+        row.innerHTML = '<span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" placeholder="選択肢を入力"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button>';
+        if (value) row.querySelector('input').value = value;
+        return row;
+      }
+      document.getElementById('addOptBtn').addEventListener('click', function(){
+        document.getElementById('optWrap').appendChild(pnMakeOptRow(''));
+      });
+      document.getElementById('qaAddBtn').addEventListener('click', function(){
+        const d = document.getElementById('qaDate').value;
+        const tm = document.getElementById('qaTime').value || '';
+        if (!d) { alert('日付を選択してください'); return; }
+        const parts = d.split('-');
+        const dt = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+        const wd = ['日','月','火','水','木','金','土'][dt.getDay()];
+        const label = (parts[1]) + '/' + (parts[2]) + '(' + wd + ')' + (tm ? ' ' + tm + '〜' : '');
+        document.getElementById('optWrap').appendChild(pnMakeOptRow(label));
       });
     </script>
   `);
@@ -278,10 +356,15 @@ router.get('/poll/:id', requireLogin, async (req, res) => {
               ${!isClosed ? `<div class="pv-foot"><a href="/poll" class="pv-btn pv-btn-ghost">一覧に戻る</a><button type="submit" class="pv-btn pv-btn-primary">✅ 投票する</button></div>` : `<div class="pv-foot"><a href="/poll" class="pv-btn pv-btn-ghost">一覧に戻る</a></div>`}
             </form>
             ${isOwner ? `
-            <div class="pv-foot" style="border-top:none;margin-top:0;padding-top:0">
-              <form action="/poll/${poll._id}/${isClosed ? 'reopen' : 'close'}" method="post" style="margin-right:auto">
-                <button type="submit" class="pv-btn pv-btn-ghost">${isClosed ? '🔓 再開する' : '🔒 締め切る'}</button>
-              </form>
+            <div class="pv-foot" style="border-top:none;margin-top:0;padding-top:0;flex-wrap:wrap">
+              <div style="display:flex;gap:10px;flex-wrap:wrap">
+                <a href="/poll/${poll._id}/edit" class="pv-btn pv-btn-ghost">✏️ 編集</a>
+                <form action="/poll/${poll._id}/duplicate" method="post"><button type="submit" class="pv-btn pv-btn-ghost">📋 複製</button></form>
+                <a href="/poll/${poll._id}/export.csv" class="pv-btn pv-btn-ghost">⬇️ CSV出力</a>
+                <form action="/poll/${poll._id}/${isClosed ? 'reopen' : 'close'}" method="post">
+                  <button type="submit" class="pv-btn pv-btn-ghost">${isClosed ? '🔓 再開する' : '🔒 締め切る'}</button>
+                </form>
+              </div>
               <form action="/poll/${poll._id}/delete" method="post" onsubmit="return confirm('この投票を削除しますか？');">
                 <button type="submit" class="pv-btn pv-btn-danger">🗑️ 削除する</button>
               </form>
@@ -351,6 +434,182 @@ router.post('/poll/:id/reopen', requireLogin, async (req, res) => {
     res.redirect(`/poll/${poll._id}`);
   } catch (err) {
     console.error('投票再開エラー:', err);
+    res.status(500).send('エラーが発生しました');
+  }
+});
+
+// ─── 複製 ─────────────────────────────────────────────
+router.post('/poll/:id/duplicate', requireLogin, async (req, res) => {
+  try {
+    const poll = await Poll.findById(req.params.id).lean();
+    if (!poll) return res.status(404).send('投票が見つかりません');
+    const copy = await Poll.create({
+      title: `${poll.title}（コピー）`,
+      description: poll.description || '',
+      creatorId: req.session.userId,
+      options: (poll.options || []).map(o => ({ label: o.label, votedBy: [] })),
+      allowMultiple: poll.allowMultiple,
+      isAnonymous: poll.isAnonymous,
+      deadline: null,
+      status: 'open',
+    });
+    res.redirect(`/poll/${copy._id}/edit`);
+  } catch (err) {
+    console.error('投票複製エラー:', err);
+    res.status(500).send('エラーが発生しました');
+  }
+});
+
+// ─── CSVエクスポート ───────────────────────────────────
+router.get('/poll/:id/export.csv', requireLogin, async (req, res) => {
+  try {
+    const poll = await Poll.findById(req.params.id).lean();
+    if (!poll) return res.status(404).send('投票が見つかりません');
+    if (String(poll.creatorId) !== String(req.session.userId) && !req.session.isAdmin) {
+      return res.status(403).send('権限がありません');
+    }
+    const voterIds = [...new Set(poll.options.flatMap(o => (o.votedBy || []).map(id => String(id))))];
+    const voters = await User.find({ _id: { $in: voterIds } }).select('name username').lean();
+    const nameMap = {};
+    voters.forEach(u => { nameMap[String(u._id)] = u.name || u.username || ''; });
+
+    const rows = [['選択肢', '投票数', '投票者']];
+    poll.options.forEach(o => {
+      const names = (o.votedBy || []).map(id => nameMap[String(id)] || '不明').join(' / ');
+      rows.push([o.label, String((o.votedBy || []).length), poll.isAnonymous ? '(匿名)' : names]);
+    });
+    const csv = '\uFEFF' + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="poll_${poll._id}.csv"`);
+    res.send(csv);
+  } catch (err) {
+    console.error('投票CSV出力エラー:', err);
+    res.status(500).send('エラーが発生しました');
+  }
+});
+
+// ─── 編集フォーム ─────────────────────────────────────
+router.get('/poll/:id/edit', requireLogin, async (req, res) => {
+  const lang = (req.session && req.session.lang) ? req.session.lang : 'ja';
+  try {
+    const poll = await Poll.findById(req.params.id).lean();
+    if (!poll) return res.status(404).send('投票が見つかりません');
+    if (String(poll.creatorId) !== String(req.session.userId) && !req.session.isAdmin) {
+      return res.status(403).send('権限がありません');
+    }
+    const deadlineVal = poll.deadline ? moment(poll.deadline).tz('Asia/Tokyo').format('YYYY-MM-DDTHH:mm') : '';
+    const optRows = (poll.options || []).map(o => `
+      <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" value="${escapeHtml(o.label)}" required><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
+    `).join('');
+
+    renderPage(req, res, '投票を編集', '投票を編集', `
+      <style>
+        .pn-wrap{max-width:760px;margin:0 auto}
+        .pn-card{background:#fff;border-radius:20px;box-shadow:0 8px 40px rgba(11,36,64,.10);overflow:hidden}
+        .pn-card-head{background:linear-gradient(120deg,#0b2540,#0b5fff);padding:28px 32px;color:#fff}
+        .pn-card-head h2{margin:0;font-size:20px;font-weight:800}
+        .pn-card-body{padding:32px}
+        .pn-field{margin-bottom:24px}
+        .pn-label{display:block;font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#6b7280;margin-bottom:8px}
+        .pn-input,.pn-textarea,.pn-select{width:100%;padding:11px 14px;border:1.5px solid #e5e7eb;border-radius:10px;font-size:14px;font-family:inherit;background:#fafafa;box-sizing:border-box}
+        .pn-input:focus,.pn-textarea:focus,.pn-select:focus{border-color:#0b5fff;box-shadow:0 0 0 3px rgba(11,95,255,.1);outline:none;background:#fff}
+        .pn-textarea{resize:vertical;min-height:90px}
+        .pn-opt-list{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+        .pn-opt-row{display:flex;gap:8px;align-items:center}
+        .pn-opt-row .pn-input{flex:1}
+        .pn-opt-handle{color:#cbd5e1;font-size:13px;width:16px;text-align:center}
+        .pn-opt-remove{background:#fdecec;color:#c0392b;border:none;border-radius:10px;width:36px;height:40px;flex:0 0 auto;font-weight:700;cursor:pointer;font-size:14px}
+        .pn-add-opt{background:#eef4ff;color:#0b5fff;border:none;border-radius:10px;padding:9px 16px;font-weight:700;cursor:pointer;font-size:13px}
+        .pn-row{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+        .pn-switchcard{display:flex;align-items:center;justify-content:space-between;gap:16px;background:#f9fafb;border:1.5px solid #eef0f3;border-radius:12px;padding:14px 16px;margin-bottom:10px}
+        .pn-switchcard-text{font-size:13.5px;font-weight:700;color:#1f2937}
+        .pn-switch{position:relative;display:inline-block;width:44px;height:24px;flex:0 0 auto}
+        .pn-switch input{opacity:0;width:0;height:0}
+        .pn-switch-slider{position:absolute;inset:0;background:#d1d5db;border-radius:999px;cursor:pointer;transition:.2s}
+        .pn-switch-slider::before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+        .pn-switch input:checked + .pn-switch-slider{background:#0b5fff}
+        .pn-switch input:checked + .pn-switch-slider::before{transform:translateX(20px)}
+        .pn-foot{display:flex;justify-content:flex-end;gap:10px;padding-top:16px;border-top:1px solid #f1f5f9;margin-top:6px}
+        .pn-btn{display:inline-flex;align-items:center;gap:7px;padding:10px 22px;border-radius:10px;font-size:14px;font-weight:700;border:none;cursor:pointer;text-decoration:none}
+        .pn-btn-primary{background:linear-gradient(90deg,#0b5fff,#184df2);color:#fff;box-shadow:0 6px 18px rgba(11,95,255,.25)}
+        .pn-btn-ghost{background:#f1f5f9;color:#374151}
+        @media(max-width:640px){.pn-wrap{margin:0}.pn-card-head,.pn-card-body{padding:18px 16px}.pn-row{grid-template-columns:1fr}}
+      </style>
+      <div class="pn-wrap">
+        <div class="pn-card">
+          <div class="pn-card-head"><h2>✏️ 投票を編集</h2></div>
+          <div class="pn-card-body">
+            <form action="/poll/${poll._id}/edit" method="post">
+              <div class="pn-field"><label class="pn-label">タイトル</label><input type="text" name="title" class="pn-input" value="${escapeHtml(poll.title)}" required></div>
+              <div class="pn-field"><label class="pn-label">説明（任意）</label><textarea name="description" class="pn-textarea">${escapeHtml(poll.description || '')}</textarea></div>
+              <div class="pn-field">
+                <label class="pn-label">選択肢</label>
+                <div class="pn-opt-list" id="optWrap">${optRows}</div>
+                <button type="button" class="pn-add-opt" id="addOptBtn">➕ 選択肢を追加</button>
+              </div>
+              <div class="pn-row">
+                <div class="pn-field"><label class="pn-label">締切（任意）</label><input type="datetime-local" name="deadline" class="pn-input" value="${deadlineVal}" lang="ja"></div>
+                <div class="pn-field">
+                  <label class="pn-label">回答方式</label>
+                  <select name="allowMultiple" class="pn-select">
+                    <option value="1" ${poll.allowMultiple ? 'selected' : ''}>複数の選択肢に投票できる</option>
+                    <option value="" ${!poll.allowMultiple ? 'selected' : ''}>1つだけ選択できる</option>
+                  </select>
+                </div>
+              </div>
+              <div class="pn-switchcard">
+                <div class="pn-switchcard-text">匿名投票にする</div>
+                <label class="pn-switch"><input type="checkbox" name="isAnonymous" value="1" ${poll.isAnonymous ? 'checked' : ''}><span class="pn-switch-slider"></span></label>
+              </div>
+              <div class="pn-foot">
+                <a href="/poll/${poll._id}" class="pn-btn pn-btn-ghost">キャンセル</a>
+                <button type="submit" class="pn-btn pn-btn-primary">💾 保存する</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+      <script>
+        document.getElementById('addOptBtn').addEventListener('click', function(){
+          const row = document.createElement('div');
+          row.className = 'pn-opt-row';
+          row.innerHTML = '<span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" placeholder="選択肢を入力"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button>';
+          document.getElementById('optWrap').appendChild(row);
+        });
+      </script>
+    `);
+  } catch (err) {
+    console.error('投票編集画面取得エラー:', err);
+    res.status(500).send('エラーが発生しました');
+  }
+});
+
+router.post('/poll/:id/edit', requireLogin, async (req, res) => {
+  try {
+    const poll = await Poll.findById(req.params.id);
+    if (!poll) return res.status(404).send('投票が見つかりません');
+    if (String(poll.creatorId) !== String(req.session.userId) && !req.session.isAdmin) {
+      return res.status(403).send('権限がありません');
+    }
+    let options = req.body['options[]'] || req.body.options || [];
+    if (!Array.isArray(options)) options = [options];
+    options = options.map(o => String(o || '').trim()).filter(Boolean);
+    if (!req.body.title || !options.length) {
+      return res.status(400).send('タイトルと選択肢は必須です');
+    }
+    // 既存の投票（votedBy）はラベルが一致する選択肢に限り維持する
+    const oldVotesByLabel = {};
+    (poll.options || []).forEach(o => { oldVotesByLabel[o.label] = o.votedBy || []; });
+    poll.title = String(req.body.title).trim();
+    poll.description = req.body.description ? String(req.body.description).trim() : '';
+    poll.options = options.map(label => ({ label, votedBy: oldVotesByLabel[label] || [] }));
+    poll.allowMultiple = !!req.body.allowMultiple;
+    poll.isAnonymous = !!req.body.isAnonymous;
+    poll.deadline = req.body.deadline ? new Date(req.body.deadline) : null;
+    await poll.save();
+    res.redirect(`/poll/${poll._id}`);
+  } catch (err) {
+    console.error('投票編集エラー:', err);
     res.status(500).send('エラーが発生しました');
   }
 });
