@@ -404,12 +404,16 @@ router.get('/poll/:id', requireLogin, async (req, res) => {
         .pv-opt-bar-fill{height:100%;background:linear-gradient(90deg,#0b5fff,#184df2);border-radius:999px}
         .pv-opt-names{font-size:12px;color:#6b7280;margin-top:8px}
         .pv-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding-top:16px;border-top:1px solid #f1f5f9;margin-top:10px}
+        .pv-foot form{margin:0;display:inline-flex}
+        .pv-ownerbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-top:18px;margin-top:18px;border-top:1px solid #f1f5f9}
+        .pv-ownerbar-group{display:flex;gap:10px;flex-wrap:wrap}
+        .pv-ownerbar form{margin:0;display:inline-flex}
         .pv-btn{display:inline-flex;align-items:center;gap:7px;padding:10px 22px;border-radius:10px;font-size:14px;font-weight:700;border:none;cursor:pointer;text-decoration:none}
         .pv-btn-primary{background:linear-gradient(90deg,#0b5fff,#184df2);color:#fff;box-shadow:0 6px 18px rgba(11,95,255,.25)}
         .pv-btn-ghost{background:#f1f5f9;color:#374151}
         .pv-btn-danger{background:#fdecec;color:#c0392b}
         .pv-closed-badge{display:inline-block;background:#fdecec;color:#c0392b;font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;margin-left:8px}
-        @media(max-width:640px){.pv-wrap{margin:0}.pv-head,.pv-body{padding:18px 16px}.pv-foot{flex-direction:column-reverse;align-items:stretch}.pv-btn{justify-content:center}}
+        @media(max-width:640px){.pv-wrap{margin:0}.pv-head,.pv-body{padding:18px 16px}.pv-foot{flex-direction:column-reverse;align-items:stretch}.pv-btn{justify-content:center}.pv-ownerbar{flex-direction:column;align-items:stretch}.pv-ownerbar-group{flex-direction:column}}
       </style>
       <div class="pv-wrap">
         <div class="pv-card">
@@ -424,8 +428,8 @@ router.get('/poll/:id', requireLogin, async (req, res) => {
               ${!isClosed ? `<div class="pv-foot"><a href="/poll" class="pv-btn pv-btn-ghost">一覧に戻る</a><button type="submit" class="pv-btn pv-btn-primary">✅ 投票する</button></div>` : `<div class="pv-foot"><a href="/poll" class="pv-btn pv-btn-ghost">一覧に戻る</a></div>`}
             </form>
             ${isOwner ? `
-            <div class="pv-foot" style="border-top:none;margin-top:0;padding-top:0;flex-wrap:wrap">
-              <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <div class="pv-ownerbar">
+              <div class="pv-ownerbar-group">
                 <a href="/poll/${poll._id}/edit" class="pv-btn pv-btn-ghost">✏️ 編集</a>
                 <form action="/poll/${poll._id}/duplicate" method="post"><button type="submit" class="pv-btn pv-btn-ghost">📋 複製</button></form>
                 <a href="/poll/${poll._id}/export.csv" class="pv-btn pv-btn-ghost">⬇️ CSV出力</a>
