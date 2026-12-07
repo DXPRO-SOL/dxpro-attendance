@@ -3569,8 +3569,11 @@ router.get("/chat/stamps", requireLogin, async (req, res) => {
 .smp-file-area:hover,.smp-file-area.drag-over{border-color:#6366f1;background:#f0f0ff}
 .smp-file-area input{display:none}
 .smp-file-label{font-size:.88rem;color:#78716c}
-.smp-preview{margin-top:10px;display:flex;justify-content:center}
-.smp-preview img{max-width:120px;max-height:120px;border-radius:10px;border:2px solid #6366f1;object-fit:contain}
+.smp-preview{margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.smp-preview img{max-width:90px;max-height:90px;border-radius:10px;border:2px solid #6366f1;object-fit:contain}
+.smp-preview .smp-preview-item{position:relative}
+.smp-preview .smp-preview-item span{position:absolute;bottom:-2px;left:0;right:0;background:rgba(28,25,23,.65);color:#fff;font-size:.56rem;text-align:center;border-radius:0 0 8px 8px;padding:1px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.smp-form-row small{display:block;font-weight:400;color:#78716c;font-size:.76rem;margin-top:3px}
 .smp-radio-row{display:flex;gap:20px;margin-top:4px;flex-wrap:wrap}
 .smp-radio-row label{font-weight:400;display:inline-block;cursor:pointer;font-size:.9rem;margin-bottom:0!important;white-space:nowrap}
 .smp-radio-row input[type=radio]{display:inline!important;width:auto!important;padding:0!important;border:none!important;box-shadow:none!important;vertical-align:middle;margin:0 4px 0 0;cursor:pointer;accent-color:#6366f1}
@@ -3605,16 +3608,17 @@ router.get("/chat/stamps", requireLogin, async (req, res) => {
     <h2>✏️ 新規スタンプを登録</h2>
     <form id="smp-form">
       <div class="smp-form-row">
-        <label>画像ファイル（JPG / PNG / GIF / WebP ・最大 5MB）</label>
+        <label>画像ファイル（JPG / PNG / GIF / WebP ・最大 5MB・複数選択可）</label>
         <div class="smp-file-area" id="smp-file-area">
-          <input type="file" id="smp-file" accept=".jpg,.jpeg,.png,.gif,.webp">
-          <div class="smp-file-label" id="smp-file-label">クリックまたはドラッグ＆ドロップで選択</div>
+          <input type="file" id="smp-file" accept=".jpg,.jpeg,.png,.gif,.webp" multiple>
+          <div class="smp-file-label" id="smp-file-label">クリックまたはドラッグ＆ドロップで選択（複数可）</div>
           <div class="smp-preview" id="smp-preview"></div>
         </div>
       </div>
       <div class="smp-form-row">
         <label>スタンプ名</label>
         <input type="text" id="smp-name" placeholder="例：よろしく！" maxlength="30">
+        <small id="smp-name-hint" style="display:none">※ 複数ファイル選択時は各ファイル名がスタンプ名になります</small>
       </div>
       <div class="smp-form-row">
         <label>カテゴリ</label>
@@ -3645,12 +3649,27 @@ router.get("/chat/stamps", requireLogin, async (req, res) => {
 (function() {
 function escH(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 
-function onFileChange(file) {
-  if (!file) return;
-  document.getElementById('smp-preview').innerHTML = '<img src="' + URL.createObjectURL(file) + '">';
-  document.getElementById('smp-file-label').textContent = file.name;
-  var ni = document.getElementById('smp-name');
-  if (ni && !ni.value) ni.value = file.name.replace(/\.[^.]+$/, '');
+function onFilesChange(files) {
+  var preview = document.getElementById('smp-preview');
+  var label = document.getElementById('smp-file-label');
+  var nameRow = document.getElementById('smp-name');
+  var nameHint = document.getElementById('smp-name-hint');
+  if (!files || !files.length) {
+    preview.innerHTML = '';
+    label.textContent = 'クリックまたはドラッグ＆ドロップで選択（複数可）';
+    nameHint.style.display = 'none';
+    return;
+  }
+  label.textContent = files.length === 1 ? files[0].name : files.length + ' 件のファイルを選択中';
+  preview.innerHTML = Array.prototype.map.call(files, function(f) {
+    return '<div class="smp-preview-item"><img src="' + URL.createObjectURL(f) + '"><span>' + escH(f.name) + '</span></div>';
+  }).join('');
+  if (files.length === 1) {
+    nameHint.style.display = 'none';
+    if (nameRow && !nameRow.value) nameRow.value = files[0].name.replace(/\.[^.]+$/, '');
+  } else {
+    nameHint.style.display = 'block';
+  }
 }
 
 var fileArea = document.getElementById('smp-file-area');
@@ -3672,11 +3691,11 @@ fileArea.addEventListener('drop', function(e) {
   var files = e.dataTransfer && e.dataTransfer.files;
   if (files && files.length) {
     try { fileInput.files = files; } catch(_) {}
-    onFileChange(files[0]);
+    onFilesChange(fileInput.files.length ? fileInput.files : files);
   }
 });
 fileInput.addEventListener('change', function() {
-  onFileChange(fileInput.files[0]);
+  onFilesChange(fileInput.files);
 });
 
 document.getElementById('smp-form').addEventListener('submit', async function(e) {
@@ -3686,30 +3705,44 @@ document.getElementById('smp-form').addEventListener('submit', async function(e)
   var ci = document.getElementById('smp-category');
   var si = document.querySelector('input[name="smp-scope"]:checked');
   var btn = document.getElementById('smp-submit');
-  if (!fi.files[0]) { alert('画像ファイルを選択してください'); return; }
-  btn.disabled = true; btn.textContent = '登録中...';
-  var fd = new FormData();
-  fd.append('image', fi.files[0]);
-  fd.append('name', (ni.value.trim()) || fi.files[0].name);
-  fd.append('category', (ci.value.trim()) || 'その他');
-  fd.append('scope', si ? si.value : 'team');
-  try {
-    var r = await fetch('/api/chat/stamps', { method: 'POST', body: fd });
-    var j = await r.json();
-    if (!j.ok) throw new Error(j.error || '登録に失敗しました');
-    document.getElementById('smp-form').reset();
-    document.getElementById('smp-preview').innerHTML = '';
-    document.getElementById('smp-file-label').textContent = 'クリックまたはドラッグ＆ドロップで選択';
-    var suc = document.getElementById('smp-success');
-    suc.style.display = 'block';
-    setTimeout(function(){ suc.style.display = 'none'; }, 3000);
-    await loadStamps();
-  } catch(err) {
-    alert('登録エラー: ' + err.message);
-  } finally {
-    btn.disabled = false; btn.textContent = '登録する';
+  var files = fi.files;
+  if (!files || !files.length) { alert('画像ファイルを選択してください'); return; }
+  btn.disabled = true;
+  var total = files.length;
+  var okCount = 0;
+  var errMsgs = [];
+  for (var i = 0; i < total; i++) {
+    var file = files[i];
+    btn.textContent = total > 1 ? '登録中...(' + (i + 1) + '/' + total + ')' : '登録中...';
+    var fd = new FormData();
+    fd.append('image', file);
+    // 複数ファイルの場合は各ファイル名をスタンプ名にする（単一の場合のみ入力欄を優先）
+    var nm = (total === 1 && ni.value.trim()) || file.name.replace(/\.[^.]+$/, '');
+    fd.append('name', nm);
+    fd.append('category', (ci.value.trim()) || 'その他');
+    fd.append('scope', si ? si.value : 'team');
+    try {
+      var r = await fetch('/api/chat/stamps', { method: 'POST', body: fd });
+      var j = await r.json();
+      if (!j.ok) throw new Error(j.error || '登録に失敗しました');
+      okCount++;
+    } catch(err) {
+      errMsgs.push(file.name + ': ' + err.message);
+    }
   }
+  document.getElementById('smp-form').reset();
+  onFilesChange(null);
+  var suc = document.getElementById('smp-success');
+  suc.textContent = errMsgs.length
+    ? '✅ ' + okCount + '件登録しました（' + errMsgs.length + '件失敗）'
+    : '✅ ' + okCount + '件のスタンプを登録しました！';
+  suc.style.display = 'block';
+  setTimeout(function(){ suc.style.display = 'none'; }, 3500);
+  if (errMsgs.length) alert('一部のスタンプ登録に失敗しました:\n' + errMsgs.join('\n'));
+  await loadStamps();
+  btn.disabled = false; btn.textContent = '登録する';
 });
+
 
 async function loadStamps() {
   var grid = document.getElementById('smp-grid');
