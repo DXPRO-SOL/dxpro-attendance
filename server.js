@@ -625,6 +625,7 @@ app.use("/", require("./routes/hr"));
 app.use("/", require("./routes/leave"));
 app.use("/", require("./routes/goals"));
 app.use("/", require("./routes/board"));
+app.use("/", require("./routes/poll"));
 app.use("/", require("./routes/pretest"));
 app.use("/", require("./routes/rules"));
 app.use("/", require("./routes/chatbot"));

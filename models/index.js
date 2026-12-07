@@ -1632,6 +1632,33 @@ const KanbanTaskSchema = new mongoose.Schema({
 KanbanTaskSchema.index({ boardId: 1, columnId: 1, order: 1 });
 const KanbanTask = mongoose.model("KanbanTask", KanbanTaskSchema);
 
+// ─── 投票（日程調整などの簡易アンケート） ────────────────────────────────
+const PollOptionSchema = new mongoose.Schema(
+  {
+    label: { type: String, required: true }, // 例: "12/20(金) 19:00〜"
+    votedBy: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
+  },
+  { _id: true },
+);
+const PollSchema = new mongoose.Schema(
+  {
+    title: { type: String, required: true },
+    description: { type: String, default: "" },
+    creatorId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+    },
+    options: [PollOptionSchema],
+    allowMultiple: { type: Boolean, default: true }, // 複数日程選択可否
+    isAnonymous: { type: Boolean, default: false }, // 投票者名を隠すか
+    deadline: { type: Date, default: null },
+    status: { type: String, enum: ["open", "closed"], default: "open" },
+  },
+  { timestamps: true },
+);
+const Poll = mongoose.model("Poll", PollSchema);
+
 module.exports = {
   ChatRoom,
   ChatMessage,
@@ -1678,6 +1705,7 @@ module.exports = {
   UserUIPreference,
   KanbanBoard,
   KanbanTask,
+  Poll,
 };
 
 // ═══════════════════════════════════════════════════════════════
