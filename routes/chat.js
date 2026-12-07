@@ -23,6 +23,8 @@ const {
 const { GridFSBucket } = require("mongodb");
 const { renderPage } = require("../lib/renderPage");
 const { t } = require("../lib/i18n");
+const { canReadChatFile, filterRoomReaders } = require("../lib/chatHelpers");
+const { linkifyUrls } = require("../public/chat-text");
 
 const UPLOAD_DIR = path.join(__dirname, "../uploads/chat");
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -207,23 +209,6 @@ function escAndMention(text, names) {
   return linkifyUrls(withMentions);
 }
 
-function linkifyUrls(html) {
-  return html.replace(/https?:\/\/[^\s<>"']+/gi, (candidate) => {
-    const trailing =
-      candidate.match(/[.,!?;:)\]}。、「」『』【】（）！？、，；：]+$/u)?.[0] ||
-      "";
-    const url = candidate.slice(0, candidate.length - trailing.length);
-    if (!url) return candidate;
-    return (
-      '<a href="' +
-      url +
-      '" target="_blank" rel="noopener noreferrer">' +
-      url +
-      "</a>" +
-      trailing
-    );
-  });
-}
 // 氏名にスペース（全角含む）が入っている場合、スペース無し表記（@ジョンヘソク等）でも
 // マッチできるよう、スペース除去バージョンも候補名として追加する
 function expandNameVariants(name) {
@@ -1006,16 +991,14 @@ router.get("/api/chat/files/:fileId", requireLogin, async (req, res) => {
     if (!message) return res.status(404).send("Not found");
 
     const userId = String(req.session.userId);
-    let canRead =
-      String(message.fromUserId) === userId ||
-      String(message.toUserId) === userId;
-    if (message.roomId) {
-      canRead = !!(await ChatRoom.exists({
-        _id: message.roomId,
-        members: oid(userId),
-      }));
-    }
-    if (!canRead) return res.status(403).send("Forbidden");
+    const isRoomMember = message.roomId
+      ? await ChatRoom.exists({
+          _id: message.roomId,
+          members: oid(userId),
+        })
+      : false;
+    if (!canReadChatFile(message, userId, isRoomMember))
+      return res.status(403).send("Forbidden");
 
     const bucket = getChatFileBucket();
     const [file] = await bucket.find({ _id: fileId }).toArray();
@@ -1399,11 +1382,10 @@ router.get("/api/chat/msg/:id/readers", requireLogin, async (req, res) => {
       .lean();
     if (!room) return res.status(403).json({ ok: false });
 
-    const memberIds = new Set(room.members.map(String));
-    const readBy = (message.readBy || []).filter(
-      (entry) =>
-        memberIds.has(String(entry.userId)) &&
-        String(entry.userId) !== String(message.fromUserId),
+    const readBy = filterRoomReaders(
+      message.readBy,
+      room.members,
+      message.fromUserId,
     );
     const readerIds = readBy.map((entry) => entry.userId);
     const [users, employees] = await Promise.all([
@@ -2230,7 +2212,8 @@ ${buildCallOverlay()}
 <script type="application/json" id="sc-init">${JSON.stringify(clientData)}</script>
 <script src="/socket.io/socket.io.js"></script>
 <script src="/call-sounds.js"></script>
-<script src="/chat-app.js?v=29"></script>
+<script src="/chat-text.js?v=1"></script>
+<script src="/chat-app.js?v=30"></script>
 <script>
 function openChatSidebar(){
   document.querySelector('.sc-side').classList.add('mobile-open');

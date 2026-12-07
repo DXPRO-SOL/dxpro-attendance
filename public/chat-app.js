@@ -2269,22 +2269,7 @@
   }
 
   function linkifyUrls(html) {
-    return html.replace(/https?:\/\/[^\s<>"']+/gi, (candidate) => {
-      const trailing =
-        candidate.match(
-          /[.,!?;:)\]}。、「」『』【】（）！？、，；：]+$/u,
-        )?.[0] || "";
-      const url = candidate.slice(0, candidate.length - trailing.length);
-      if (!url) return candidate;
-      return (
-        '<a href="' +
-        url +
-        '" target="_blank" rel="noopener noreferrer">' +
-        url +
-        "</a>" +
-        trailing
-      );
-    });
+    return window.ChatText.linkifyUrls(html);
   }
 
   // [stamp:URL:NAME] をインライン <img> に変換（絵文字と同じインライン表示）
