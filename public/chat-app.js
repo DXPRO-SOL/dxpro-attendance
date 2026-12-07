@@ -49,7 +49,11 @@
         };
       })
       .filter(Boolean);
-    MENTION_CANDIDATES.push({ id: "all", name: "全員", searchKey: "全員" });
+    MENTION_CANDIDATES.push({
+      id: "all",
+      name: "全員",
+      searchKey: "全員all전체everyone",
+    });
   } else if (MODE === "dm" && TARGET_ID && TARGET_NAME) {
     MENTION_CANDIDATES = [
       {
@@ -886,7 +890,7 @@
     const q = info.query.toLowerCase().replace(/[\s\u3000]/g, "");
     const list = MENTION_CANDIDATES.filter((c) =>
       (c.searchKey || c.name.toLowerCase()).includes(q),
-    ).slice(0, 8);
+    );
     if (!list.length) {
       closeMentionDropdown();
       return;
