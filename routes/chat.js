@@ -23,6 +23,7 @@ const {
 const { GridFSBucket } = require("mongodb");
 const { renderPage } = require("../lib/renderPage");
 const { t } = require("../lib/i18n");
+const { EMOJI_CATEGORIES } = require("../lib/chatEmojiCategories");
 
 const UPLOAD_DIR = path.join(__dirname, "../uploads/chat");
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -82,7 +83,9 @@ function avatarInner(name, photo) {
     const safeName = String(name || "").replace(/"/g, "&quot;");
     return `<img src="${photo}" alt="${safeName}">`;
   }
-  return String(name || "?").charAt(0).toUpperCase();
+  return String(name || "?")
+    .charAt(0)
+    .toUpperCase();
 }
 
 function escHtml(s) {
@@ -2186,55 +2189,12 @@ function buildMainHtml(data) {
 </div>`;
   }
   const isRoom = data.mode === "room";
-  const EMOJI_CATS = [
-    {
-      id: "reaction",
-      label: "\u{1F60A} \u7D75\u6587\u5B57",
-      items: [
-        "\u{1F44D}",
-        "\u{1F44E}",
-        "\u2764\uFE0F",
-        "\u{1F525}",
-        "\u{1F602}",
-        "\u{1F62E}",
-        "\u{1F389}",
-        "\u{1F64F}",
-        "\u{1F4AA}",
-        "\u2705",
-        "\u2753",
-        "\u{1F440}",
-        "\u{1F605}",
-        "\u{1F914}",
-        "\u{1F4AF}",
-        "\u{1F60A}",
-        "\u{1F62D}",
-        "\u{1F979}",
-        "\u{1F929}",
-        "\u{1F621}",
-        "\u{1F92F}",
-        "\u{1F973}",
-        "\u{1F634}",
-        "\u{1F44F}",
-        "\u{1FAF1}",
-        "\u{1F91F}",
-        "\u{1F497}",
-        "\u2B50",
-        "\u{1F197}",
-        "\u{1F199}",
-        "\u{1F192}",
-        "\u{1F4AC}",
-        "\u{1F4CC}",
-        "\u26A1",
-        "\u{1F680}",
-      ],
-    },
-  ];
   function buildEmojiPicker() {
-    const tabs = EMOJI_CATS.map(
+    const tabs = EMOJI_CATEGORIES.map(
       (cat, i) =>
         `<button class="sc-ep-tab${i === 0 ? " active" : ""}" data-cat="${cat.id}" onclick="chatApp.switchEmojiTab('${cat.id}',this)">${cat.label}</button>`,
     ).join("");
-    const panels = EMOJI_CATS.map((cat, i) => {
+    const panels = EMOJI_CATEGORIES.map((cat, i) => {
       const btns = cat.items
         .map((e) => {
           const safe = e.replace(/'/g, "\\'");
@@ -2287,11 +2247,11 @@ function buildMainHtml(data) {
 </div>
 <div class="sc-emoji-picker" id="sc-emoji-picker" style="display:none">
 <div class="sc-ep-tabs">
-  ${EMOJI_CATS.map((cat, i) => `<button class="sc-ep-tab${i === 0 ? " active" : ""}" data-cat="${cat.id}" onclick="chatApp.switchEmojiTab('${cat.id}',this)">${cat.label}</button>`).join("")}
+  ${EMOJI_CATEGORIES.map((cat, i) => `<button class="sc-ep-tab${i === 0 ? " active" : ""}" data-cat="${cat.id}" onclick="chatApp.switchEmojiTab('${cat.id}',this)">${cat.label}</button>`).join("")}
   <button class="sc-ep-tab" data-cat="stamp" onclick="chatApp.switchEmojiTab('stamp',this)">🖼️ スタンプ</button>
 </div>
 <div class="sc-ep-body">
-  ${EMOJI_CATS.map((cat, i) => {
+  ${EMOJI_CATEGORIES.map((cat, i) => {
     const btns = cat.items
       .map((e) => {
         const safe = e.replace(/'/g, "\\'");
@@ -3116,11 +3076,11 @@ html, body { overflow: hidden !important; }
 .sc-emoji-btn:hover{background:var(--c-main-surface);transform:scale(1.08)}
 .sc-ep-stamp-panel{padding:0;width:100%;box-sizing:border-box}
 .sc-ep-panel.sc-ep-stamp-panel{display:block}
-.sc-ep-stamp-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:2px 0 6px}
-.sc-ep-stamp-item{display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;border-radius:8px;padding:6px 4px;border:2px solid transparent;transition:all .15s}
+.sc-ep-stamp-grid{display:flex;flex-wrap:wrap;gap:3px;padding:2px 0 6px}
+.sc-ep-stamp-item{box-sizing:border-box;width:32px;height:32px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;cursor:pointer;border-radius:6px;padding:1px 0;border:1px solid transparent;transition:all .15s;overflow:hidden}
 .sc-ep-stamp-item:hover{background:var(--c-main-surface);border-color:var(--c-accent);transform:scale(1.06)}
-.sc-ep-stamp-item img{width:52px;height:52px;object-fit:contain;border-radius:6px}
-.sc-ep-stamp-item span{font-size:.6rem;color:var(--c-text-muted);text-overflow:ellipsis;overflow:hidden;white-space:nowrap;max-width:62px;text-align:center}
+.sc-ep-stamp-item img{width:20px;height:20px;object-fit:contain;border-radius:4px;flex-shrink:0}
+.sc-ep-stamp-item span{font-size:.44rem;line-height:8px;color:var(--c-text-muted);text-overflow:ellipsis;overflow:hidden;white-space:nowrap;max-width:28px;text-align:center}
 .sc-ep-stamp-loading{text-align:center;color:#9ca3af;font-size:.8rem;padding:20px}
 .sc-ep-stamp-add{border:1px dashed var(--c-border);background:transparent;border-radius:var(--radius-md);padding:3px 8px;font-size:.64rem;cursor:pointer;color:var(--c-text-secondary);margin-bottom:4px}
 .sc-ep-stamp-add:hover{border-color:var(--c-accent);color:var(--c-accent);background:#f0f1f8}

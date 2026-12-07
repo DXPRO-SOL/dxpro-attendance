@@ -16,12 +16,15 @@ const {
   LeaveRequest,
   Goal,
   DailyReport,
+  DailyReportComment,
+  Stamp,
 } = require("../models");
 const { requireLogin, isAdmin } = require("../middleware/auth");
 const { escapeHtml, buildAttachmentsAfterEdit } = require("../lib/helpers");
 const { renderPage, renderErrorPage } = require("../lib/renderPage");
 const { createNotification } = require("./notifications");
 const { t } = require("../lib/i18n");
+const { EMOJI_CATEGORIES } = require("../lib/chatEmojiCategories");
 
 // ─── 日報スタンプ定義（一覧・詳細・APIで共通使用）────────────────
 const STAMPS = [
@@ -46,6 +49,33 @@ const STAMPS = [
 ];
 const STAMP_KEYS = STAMPS.map((s) => s.key);
 const STAMP_MAP = Object.fromEntries(STAMPS.map((s) => [s.key, s]));
+const CHAT_EMOJIS = new Set(
+  EMOJI_CATEGORIES.flatMap((category) => category.items),
+);
+
+function groupDailyReportReactions(reactions, userId) {
+  const grouped = new Map();
+  for (const reaction of reactions || []) {
+    const stampId = reaction.stampId ? String(reaction.stampId) : "";
+    const key = stampId ? `stamp:${stampId}` : `emoji:${reaction.emoji || ""}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        stampId,
+        stampUrl: reaction.stampUrl || "",
+        stampName: reaction.stampName || "",
+        emoji: reaction.emoji || "",
+        count: 0,
+        users: [],
+        isMine: false,
+      });
+    }
+    const item = grouped.get(key);
+    item.count += 1;
+    item.users.push(reaction.userName || "?");
+    item.isMine = item.isMine || String(reaction.userId) === String(userId);
+  }
+  return [...grouped.values()];
+}
 
 // ファイルアップロード設定（日報用：uploads/daily/ サブフォルダ）
 const storage = multer.diskStorage({
@@ -507,7 +537,7 @@ router.get("/hr", requireLogin, async (req, res) => {
                             <div class="hrp-hero-stat-lbl">今月出勤</div>
                         </div>
                         <div class="hrp-hero-stat">
-                            <div class="hrp-hero-stat-val">${employee.employmentType === "契約社員" ? (myBalance?.contractHourlyUsed || 0) : myPaidLeave}</div>
+                            <div class="hrp-hero-stat-val">${employee.employmentType === "契約社員" ? myBalance?.contractHourlyUsed || 0 : myPaidLeave}</div>
                             <div class="hrp-hero-stat-lbl">${employee.employmentType === "契約社員" ? "時間休暇利用（h）" : "有給残（日）"}</div>
                         </div>
                         <div class="hrp-hero-stat">
@@ -620,7 +650,7 @@ router.get("/hr", requireLogin, async (req, res) => {
                     <div class="hrp-kpi">
                         <div class="hrp-kpi-icon" style="background:${employee.employmentType === "契約社員" ? "#ecfeff;color:#0891b2" : "#fffbeb;color:#d97706"}">${employee.employmentType === "契約社員" ? "🕒" : "✈️"}</div>
                         <div class="hrp-kpi-body">
-                            <div class="hrp-kpi-val">${employee.employmentType === "契約社員" ? (myBalance?.contractHourlyUsed || 0) : myPaidLeave}<span style="font-size:14px;font-weight:600;color:#8896a8">${employee.employmentType === "契約社員" ? "h" : "日"}</span></div>
+                            <div class="hrp-kpi-val">${employee.employmentType === "契約社員" ? myBalance?.contractHourlyUsed || 0 : myPaidLeave}<span style="font-size:14px;font-weight:600;color:#8896a8">${employee.employmentType === "契約社員" ? "h" : "日"}</span></div>
                             <div class="hrp-kpi-lbl">${employee.employmentType === "契約社員" ? "時間休暇 利用時間" : "有給休暇 残日数"}</div>
                         </div>
                     </div>
@@ -969,8 +999,12 @@ router.get("/hr/employees", requireLogin, isAdmin, async (req, res) => {
     });
 
     const teamSize = allEmployees.length;
-    const regularCount = allEmployees.filter((e) => e.employmentType !== "契約社員").length;
-    const contractCount = allEmployees.filter((e) => e.employmentType === "契約社員").length;
+    const regularCount = allEmployees.filter(
+      (e) => e.employmentType !== "契約社員",
+    ).length;
+    const contractCount = allEmployees.filter(
+      (e) => e.employmentType === "契約社員",
+    ).length;
 
     renderPage(
       req,
@@ -1176,7 +1210,8 @@ router.get("/hr/employees", requireLogin, isAdmin, async (req, res) => {
                             <tbody>
                                 ${allEmployees
                                   .map((e) => {
-                                    const isContract = e.employmentType === "契約社員";
+                                    const isContract =
+                                      e.employmentType === "契約社員";
                                     const bal = balMap[e._id.toString()];
                                     const leavePill = isContract
                                       ? `<span class="hrp-leave-pill" style="color:#0891b2;background:#ecfeff">🕒 利用 ${bal?.contractHourlyUsed || 0}h</span>`
@@ -1597,7 +1632,15 @@ router.get("/hr/edit/:id", requireLogin, async (req, res) => {
 router.post("/hr/edit/:id", requireLogin, async (req, res) => {
   try {
     const id = req.params.id;
-    const { name, department, position, joinDate, email, paidLeave, employmentType } = req.body;
+    const {
+      name,
+      department,
+      position,
+      joinDate,
+      email,
+      paidLeave,
+      employmentType,
+    } = req.body;
 
     // Employee を更新（paidLeave はスキーマにないので除外）
     await Employee.findByIdAndUpdate(id, {
@@ -2359,7 +2402,9 @@ router.post(
     slip.earlyLeaveCount = Number(
       req.body.earlyLeaveCount ?? slip.earlyLeaveCount ?? 0,
     );
-    slip.overtimeHours = Number(req.body.overtimeHours ?? slip.overtimeHours ?? 0);
+    slip.overtimeHours = Number(
+      req.body.overtimeHours ?? slip.overtimeHours ?? 0,
+    );
     slip.nightHours = Number(req.body.nightHours ?? slip.nightHours ?? 0);
     slip.holidayHours = Number(req.body.holidayHours ?? slip.holidayHours ?? 0);
     slip.holidayNightHours = Number(
@@ -3330,6 +3375,16 @@ router.get("/hr/daily-report", requireLogin, async (req, res) => {
       .sort({ reportDate: -1 })
       .skip((page - 1) * limit)
       .limit(limit);
+    const reportIds = reports.map((report) => report._id);
+    const commentCounts = reportIds.length
+      ? await DailyReportComment.aggregate([
+          { $match: { reportId: { $in: reportIds } } },
+          { $group: { _id: "$reportId", count: { $sum: 1 } } },
+        ])
+      : [];
+    const commentCountByReport = new Map(
+      commentCounts.map((entry) => [String(entry._id), entry.count]),
+    );
 
     const allEmployees = req.session.isAdmin
       ? await Employee.find().sort({ name: 1 })
@@ -3372,6 +3427,25 @@ router.get("/hr/daily-report", requireLogin, async (req, res) => {
                 .crp-btn:hover{background:#f1f5f9}
                 .crp-emoji{font-size:18px;line-height:1.2}
                 .crp-lbl{font-size:8.5px;color:#94a3b8;margin-top:1px;max-width:38px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+                .daily-stamp-tabs{display:flex;gap:4px;overflow-x:auto;margin-bottom:8px;padding-bottom:3px}
+                .daily-stamp-tab{flex:none;padding:4px 8px;border:1px solid #e2e8f0;border-radius:999px;background:#fff;color:#64748b;font:11px inherit;cursor:pointer}
+                .daily-stamp-tab.active{background:#2563eb;border-color:#2563eb;color:#fff}
+                .daily-stamp-scope-title{font-size:10px;font-weight:700;color:#94a3b8;margin:6px 0}
+                .daily-stamp-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px}
+                .daily-stamp-choice{aspect-ratio:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:2px 1px;border:0;border-radius:6px;background:transparent;cursor:pointer;font:inherit}
+                .daily-stamp-choice:hover{background:#f1f5f9}
+                .daily-stamp-choice img{width:24px;height:24px;object-fit:contain}
+                .daily-stamp-choice span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:8px;line-height:1;color:#64748b}
+                .daily-picker-tabs{display:flex;gap:4px;border-bottom:1px solid #e2e8f0;margin:-2px 0 8px;padding-bottom:7px}
+                .daily-picker-tab{flex:1;padding:5px;border:0;border-radius:6px;background:transparent;color:#64748b;font-family:inherit;font-size:11px;font-weight:600;cursor:pointer}
+                .daily-picker-tab.active{background:#eff6ff;color:#2563eb}
+                .daily-picker-panel[hidden]{display:none}
+                .daily-emoji-category-title{font-size:10px;font-weight:700;color:#94a3b8;margin:5px 0}
+                .daily-emoji-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px}
+                .daily-emoji-choice{aspect-ratio:1;border:0;border-radius:6px;background:transparent;font-family:inherit;font-size:20px;cursor:pointer}
+                .daily-emoji-choice:hover{background:#f1f5f9}
+                .daily-reaction-emoji{font-size:17px;line-height:1}
+                .daily-reaction-image{width:22px;height:22px;object-fit:contain;display:block}
                 /* カスタムツールチップ（一覧ページ共用） */
                 .rx-tooltip{position:fixed;z-index:9999;background:#1e293b;color:#f1f5f9;font-size:12px;line-height:1.5;padding:6px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.22);pointer-events:none;max-width:220px;word-break:break-all;opacity:0;transition:opacity .1s}
                 .rx-tooltip.show{opacity:1}
@@ -3431,42 +3505,33 @@ router.get("/hr/daily-report", requireLogin, async (req, res) => {
                       : "-";
                     const myUid = String(req.session.userId);
 
-                    // スタンプ集計（件数あるもののみ表示）
-                    const rMap = {};
-                    (r.reactions || []).forEach((rx) => {
-                      if (!rMap[rx.emoji])
-                        rMap[rx.emoji] = { count: 0, users: [] };
-                      rMap[rx.emoji].count++;
-                      rMap[rx.emoji].users.push(rx.userName || "?");
-                      rMap[rx.emoji].isMine =
-                        rMap[rx.emoji].isMine || String(rx.userId) === myUid;
-                    });
-
-                    const activeStamps = Object.entries(rMap)
-                      .map(([key, v]) => {
-                        const def = STAMP_MAP[key] || {
-                          emoji: key,
-                          label: key,
+                    const activeStamps = groupDailyReportReactions(
+                      r.reactions,
+                      myUid,
+                    )
+                      .map((reaction) => {
+                        const def = STAMP_MAP[reaction.emoji] || {
+                          emoji: reaction.emoji,
+                          label: reaction.emoji,
                         };
-                        const namesStr = escapeHtml(v.users.join(", "));
-                        return `<button class="cr-btn${v.isMine ? " cr-on" : ""}"
-                            data-key="${key}" data-report="${r._id}"
-                            data-names="${namesStr}" title="${namesStr}"
-                            onclick="toggleCardStamp(this)">
-                            <span>${def.emoji}</span>
-                            <span>${def.label}</span>
-                            <span class="cr-count">${v.count}</span>
+                        const namesStr = escapeHtml(reaction.users.join(", "));
+                        const title = escapeHtml(
+                          [reaction.stampName, namesStr]
+                            .filter(Boolean)
+                            .join(" · "),
+                        );
+                        const content = reaction.stampId
+                          ? `<img class="daily-reaction-image" src="${escapeHtml(reaction.stampUrl)}" alt="${escapeHtml(reaction.stampName)}">`
+                          : `<span class="daily-reaction-emoji">${escapeHtml(def.emoji)}</span>`;
+                        const reactionAttrs = reaction.stampId
+                          ? `data-daily-stamp-reaction data-stamp-id="${reaction.stampId}" data-report-id="${r._id}"`
+                          : `data-daily-emoji-reaction data-emoji="${escapeHtml(reaction.emoji)}" data-report-id="${r._id}"`;
+                        return `<button type="button" class="cr-btn${reaction.isMine ? " cr-on" : ""}"
+                            ${reactionAttrs} data-names="${namesStr}" title="${title}">
+                            ${content}<span class="cr-count">${reaction.count}</span>
                         </button>`;
                       })
                       .join("");
-
-                    const pickerBtns = STAMPS.map(
-                      (s) => `
-                        <button class="crp-btn" onclick="pickCardStamp('${s.key}','${r._id}',this)" title="${s.label}">
-                            <span class="crp-emoji">${s.emoji}</span>
-                            <span class="crp-lbl">${s.label}</span>
-                        </button>`,
-                    ).join("");
 
                     return `
                     <div class="report-card" id="card-${r._id}">
@@ -3474,7 +3539,7 @@ router.get("/hr/daily-report", requireLogin, async (req, res) => {
                             <span class="report-date">${dateStr}</span>
                             <span class="report-name">${escapeHtml(emp.name || "不明")}</span>
                             <span class="report-dept">${escapeHtml(emp.department || "")}</span>
-                            <span style="background:#f1f5f9;border-radius:999px;padding:2px 10px;font-size:12px;color:#374151;font-weight:600">💬 ${r.comments ? r.comments.length : 0}</span>
+                            <span style="background:#f1f5f9;border-radius:999px;padding:2px 10px;font-size:12px;color:#374151;font-weight:600">💬 ${commentCountByReport.get(String(r._id)) || 0}</span>
                             <a href="/hr/daily-report/${r._id}" style="margin-left:auto;padding:5px 14px;background:#f3f4f6;color:#374151;border-radius:8px;text-decoration:none;font-size:13px;font-weight:600">${t("hr.detail_link", lang)}</a>
                         </div>
                         <div class="section-label">${t("hr.content_label", lang)}</div>
@@ -3485,9 +3550,9 @@ router.get("/hr/daily-report", requireLogin, async (req, res) => {
                                 <button class="cr-add" onclick="toggleCardPicker(this)" title="リアクションを追加">
                                     😀 <span style="font-size:13px;font-weight:700">+</span>
                                 </button>
-                                <div class="cr-picker" id="crp-${r._id}">
+                                <div class="cr-picker" id="crp-${r._id}" data-daily-stamp-picker data-report-id="${r._id}" data-daily-emoji-categories="${escapeHtml(JSON.stringify(EMOJI_CATEGORIES))}">
                                     <div style="font-size:10.5px;color:#94a3b8;margin-bottom:6px;font-weight:600">${t("hr.select_reaction", lang)}</div>
-                                    <div class="cr-picker-grid">${pickerBtns}</div>
+                                  <div data-daily-stamp-picker-content></div>
                                 </div>
                             </div>
                         </div>
@@ -3511,6 +3576,7 @@ router.get("/hr/daily-report", requireLogin, async (req, res) => {
                 }
             </div>
 
+            <script src="/daily-report-reactions.js"><\/script>
             <script>
             const CARD_STAMPS = ${JSON.stringify(STAMPS)};
             const CARD_DICT   = Object.fromEntries(CARD_STAMPS.map(s=>[s.key,s]));
@@ -3556,7 +3622,7 @@ router.get("/hr/daily-report", requireLogin, async (req, res) => {
                 const picker = btn.nextElementSibling;
                 const isOpen = picker.classList.contains('open');
                 document.querySelectorAll('.cr-picker.open').forEach(p=>p.classList.remove('open'));
-                if(!isOpen){ picker.classList.add('open'); }
+                if(!isOpen){ picker.classList.add('open'); window.loadDailyStampPicker(picker); }
             }
             document.addEventListener('click', e=>{
                 if(!e.target.closest('.cr-add') && !e.target.closest('.cr-picker'))
@@ -4121,6 +4187,12 @@ router.get("/hr/daily-report/:id/edit", requireLogin, async (req, res) => {
       "name",
     );
     if (!report) return res.redirect("/hr/daily-report");
+
+    const reportComments = await DailyReportComment.find({
+      reportId: report._id,
+    })
+      .sort({ at: 1, _id: 1 })
+      .lean();
 
     // 本人または管理者のみ
     if (
@@ -5651,35 +5723,30 @@ router.get("/hr/daily-report/:id", requireLogin, async (req, res) => {
       allEmps.map((e) => ({ id: String(e.userId), name: e.name })),
     );
 
-    // スタンプ集計（key → [{userId, userName}]）
-    const reactionMap = {};
-    (report.reactions || []).forEach((r) => {
-      if (!reactionMap[r.emoji]) reactionMap[r.emoji] = [];
-      reactionMap[r.emoji].push({
-        userId: String(r.userId),
-        userName: r.userName || "?",
-      });
-    });
-
     const myUserId = String(req.session.userId);
 
-    // リアクションが1件以上あるもののみバッジ表示（Slack方式）
-    const stampHtml = Object.entries(reactionMap)
-      .map(([key, users]) => {
-        const def = STAMP_MAP[key] || { emoji: key, label: key };
-        const count = users.length;
-        const reacted = users.some((u) => u.userId === myUserId);
-        const names = users.map((u) => escapeHtml(u.userName)).join(", ");
-        return `<button
-                class="stamp-btn${reacted ? " stamp-on" : ""}"
-                data-key="${key}"
-                data-report="${report._id}"
+    const stampHtml = groupDailyReportReactions(report.reactions, myUserId)
+      .map((reaction) => {
+        const def = STAMP_MAP[reaction.emoji] || {
+          emoji: reaction.emoji,
+          label: reaction.emoji,
+        };
+        const names = escapeHtml(reaction.users.join(", "));
+        const title = escapeHtml(
+          [reaction.stampName, names].filter(Boolean).join(" · "),
+        );
+        const content = reaction.stampId
+          ? `<img class="daily-reaction-image" src="${escapeHtml(reaction.stampUrl)}" alt="${escapeHtml(reaction.stampName)}">`
+          : `<span class="daily-reaction-emoji">${escapeHtml(def.emoji)}</span>`;
+        const reactionAttrs = reaction.stampId
+          ? `data-daily-stamp-reaction data-stamp-id="${reaction.stampId}" data-report-id="${report._id}"`
+          : `data-daily-emoji-reaction data-emoji="${escapeHtml(reaction.emoji)}" data-report-id="${report._id}"`;
+        return `<button type="button" class="stamp-btn${reaction.isMine ? " stamp-on" : ""}"
+                ${reactionAttrs}
                 data-names="${names}"
-                title="${names}"
-                onclick="toggleStamp(this)">
-                <span class="stamp-emoji">${def.emoji}</span>
-                <span class="stamp-label">${def.label}</span>
-                <span class="stamp-count">${count}</span>
+                title="${title}">
+                ${content}
+                <span class="stamp-count">${reaction.count}</span>
             </button>`;
       })
       .join("");
@@ -5747,6 +5814,25 @@ router.get("/hr/daily-report/:id", requireLogin, async (req, res) => {
 }
 .stamp-picker.open { display:block }
 .stamp-picker-grid { display:grid;grid-template-columns:repeat(6,1fr);gap:4px }
+.daily-stamp-tabs{display:flex;gap:4px;overflow-x:auto;margin-bottom:8px;padding-bottom:3px}
+.daily-stamp-tab{flex:none;padding:4px 8px;border:1px solid #e2e8f0;border-radius:999px;background:#fff;color:#64748b;font-size:11px;font-family:inherit;cursor:pointer}
+.daily-stamp-tab.active{background:#2563eb;border-color:#2563eb;color:#fff}
+.daily-stamp-scope-title{font-size:10px;font-weight:700;color:#94a3b8;margin:6px 0}
+.daily-stamp-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px}
+.daily-stamp-choice{aspect-ratio:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;padding:2px 1px;border:0;border-radius:6px;background:transparent;cursor:pointer;font-family:inherit}
+.daily-stamp-choice:hover{background:#f1f5f9}
+.daily-stamp-choice img{width:24px;height:24px;object-fit:contain}
+.daily-stamp-choice span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:8px;line-height:1;color:#64748b}
+.daily-picker-tabs{display:flex;gap:4px;border-bottom:1px solid #e2e8f0;margin:-2px 0 8px;padding-bottom:7px}
+.daily-picker-tab{flex:1;padding:5px;border:0;border-radius:6px;background:transparent;color:#64748b;font-family:inherit;font-size:11px;font-weight:600;cursor:pointer}
+.daily-picker-tab.active{background:#eff6ff;color:#2563eb}
+.daily-picker-panel[hidden]{display:none}
+.daily-emoji-category-title{font-size:10px;font-weight:700;color:#94a3b8;margin:5px 0}
+.daily-emoji-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px}
+.daily-emoji-choice{aspect-ratio:1;border:0;border-radius:6px;background:transparent;font-family:inherit;font-size:20px;cursor:pointer}
+.daily-emoji-choice:hover{background:#f1f5f9}
+.daily-reaction-emoji{font-size:17px;line-height:1}
+.daily-reaction-image{width:22px;height:22px;object-fit:contain;display:block}
 .sp-btn {
     display:flex;flex-direction:column;align-items:center;justify-content:center;
     padding:6px 2px;border-radius:8px;border:none;background:transparent;
@@ -5895,17 +5981,9 @@ router.get("/hr/daily-report/:id", requireLogin, async (req, res) => {
                         <span style="font-size:15px">😀</span>
                         <span style="font-size:12px">+</span>
                     </button>
-                    <div class="stamp-picker" id="picker-${report._id}">
+                    <div class="stamp-picker" id="picker-${report._id}" data-daily-stamp-picker data-report-id="${report._id}" data-daily-emoji-categories="${escapeHtml(JSON.stringify(EMOJI_CATEGORIES))}">
                         <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;font-weight:600">${t("hr.select_reaction", lang)}</div>
-                        <div class="stamp-picker-grid">
-                            ${STAMPS.map(
-                              (s) => `
-                            <button class="sp-btn" onclick="pickStamp('${s.key}','${report._id}',this)" title="${s.label}">
-                                <span class="sp-emoji">${s.emoji}</span>
-                                <span class="sp-lbl">${s.label}</span>
-                            </button>`,
-                            ).join("")}
-                        </div>
+                      <div data-daily-stamp-picker-content></div>
                     </div>
                 </div>
             </div>
@@ -5916,10 +5994,10 @@ router.get("/hr/daily-report/:id", requireLogin, async (req, res) => {
             <div style="font-size:14px;font-weight:700;color:#1e293b;margin-bottom:14px;display:flex;align-items:center;gap:7px">
                 <i class="fa-solid fa-comment-dots" style="color:#3b82f6"></i>
                 ${escapeHtml(t("hr.dr_comment_heading", lang))}
-                <span style="background:#f1f5f9;color:#64748b;font-size:11.5px;border-radius:999px;padding:1px 9px;font-weight:600">${(report.comments || []).length}</span>
+                <span style="background:#f1f5f9;color:#64748b;font-size:11.5px;border-radius:999px;padding:1px 9px;font-weight:600">${reportComments.length}</span>
             </div>
             <div class="comment-list">
-                ${(report.comments || [])
+                ${reportComments
                   .map((c) => {
                     const authorName =
                       c.authorName || t("hr.dr_unknown_user", lang);
@@ -5932,44 +6010,33 @@ router.get("/hr/daily-report/:id", requireLogin, async (req, res) => {
                       String(c.authorId) === myUserId || req.session.isAdmin;
 
                     // コメントのリアクション集計
-                    const cRMap = {};
-                    (c.reactions || []).forEach((rx) => {
-                      if (!cRMap[rx.emoji])
-                        cRMap[rx.emoji] = {
-                          count: 0,
-                          users: [],
-                          isMine: false,
+                    const cStampHtml = groupDailyReportReactions(
+                      c.reactions,
+                      myUserId,
+                    )
+                      .map((reaction) => {
+                        const def = STAMP_MAP[reaction.emoji] || {
+                          emoji: reaction.emoji,
+                          label: reaction.emoji,
                         };
-                      cRMap[rx.emoji].count++;
-                      cRMap[rx.emoji].users.push(rx.userName || "?");
-                      if (String(rx.userId) === myUserId)
-                        cRMap[rx.emoji].isMine = true;
-                    });
-
-                    const cStampHtml = Object.entries(cRMap)
-                      .map(([key, v]) => {
-                        const def = STAMP_MAP[key] || {
-                          emoji: key,
-                          label: key,
-                        };
-                        const namesStr = escapeHtml(v.users.join(", "));
-                        return `<button class="c-stamp-btn${v.isMine ? " stamp-on" : ""}"
-                            data-key="${key}" data-comment="${cid}" data-report="${report._id}"
-                            data-names="${namesStr}" title="${namesStr}"
-                            onclick="toggleCStamp(this)">
-                            <span>${def.emoji}</span><span>${def.label}</span>
-                            <span class="stamp-count">${v.count}</span>
+                        const namesStr = escapeHtml(reaction.users.join(", "));
+                        const title = escapeHtml(
+                          [reaction.stampName, namesStr]
+                            .filter(Boolean)
+                            .join(" · "),
+                        );
+                        const content = reaction.stampId
+                          ? `<img class="daily-reaction-image" src="${escapeHtml(reaction.stampUrl)}" alt="${escapeHtml(reaction.stampName)}">`
+                          : `<span class="daily-reaction-emoji">${escapeHtml(def.emoji)}</span>`;
+                        const reactionAttrs = reaction.stampId
+                          ? `data-daily-stamp-reaction data-stamp-id="${reaction.stampId}" data-report-id="${report._id}" data-comment-id="${cid}"`
+                          : `data-daily-emoji-reaction data-emoji="${escapeHtml(reaction.emoji)}" data-report-id="${report._id}" data-comment-id="${cid}"`;
+                        return `<button type="button" class="c-stamp-btn${reaction.isMine ? " stamp-on" : ""}"
+                            ${reactionAttrs} data-names="${namesStr}" title="${title}">
+                            ${content}<span class="stamp-count">${reaction.count}</span>
                         </button>`;
                       })
                       .join("");
-
-                    const cPickerBtns = STAMPS.map(
-                      (s) => `
-                        <button class="sp-btn" onclick="pickCStamp('${s.key}','${cid}','${report._id}',this)" title="${s.label}">
-                            <span class="sp-emoji">${s.emoji}</span>
-                            <span class="sp-lbl">${s.label}</span>
-                        </button>`,
-                    ).join("");
 
                     // 編集フォーム用：既存添付ファイルの削除ボタン付きリスト
                     const ceditAttHtml = (c.attachments || [])
@@ -6031,9 +6098,9 @@ router.get("/hr/daily-report/:id", requireLogin, async (req, res) => {
                                 ${cStampHtml}
                                 <div style="position:relative;display:inline-block">
                                     <button class="c-stamp-add" onclick="toggleCPicker(this)" title="リアクション">😀 <span>+</span></button>
-                                    <div class="stamp-picker" id="cpicker-${cid}">
+                                    <div class="stamp-picker" id="cpicker-${cid}" data-daily-stamp-picker data-report-id="${report._id}" data-comment-id="${cid}" data-daily-emoji-categories="${escapeHtml(JSON.stringify(EMOJI_CATEGORIES))}">
                                         <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;font-weight:600">${t("hr.select_reaction", lang)}</div>
-                                        <div class="stamp-picker-grid">${cPickerBtns}</div>
+                                      <div data-daily-stamp-picker-content></div>
                                     </div>
                                 </div>
                             </div>
@@ -6072,6 +6139,7 @@ router.get("/hr/daily-report/:id", requireLogin, async (req, res) => {
     </div>
 </div>
 
+<script src="/daily-report-reactions.js"><\/script>
 <script>
 // ── スタンプ定義（サーバーと同期） ──
 const STAMP_DEF = ${JSON.stringify(STAMPS)};
@@ -6124,6 +6192,7 @@ function togglePicker(btn) {
     document.querySelectorAll('.stamp-picker.open').forEach(p => p.classList.remove('open'));
     if (!isOpen) {
         picker.classList.add('open');
+        window.loadDailyStampPicker(picker);
         // 画面外チェック
         const rect = picker.getBoundingClientRect();
         if (rect.right > window.innerWidth) picker.style.left = 'auto';
@@ -6199,6 +6268,7 @@ function toggleCPicker(btn) {
     document.querySelectorAll('.stamp-picker.open').forEach(p => p.classList.remove('open'));
     if (!isOpen) {
         picker.classList.add('open');
+      window.loadDailyStampPicker(picker);
         const rect = picker.getBoundingClientRect();
         if (rect.right > window.innerWidth) picker.style.left = 'auto';
         if (rect.bottom > window.innerHeight) {
@@ -6513,8 +6583,80 @@ function submitEditComment(cid, reportId) {
 // スタンプ（リアクション）API
 router.post("/hr/daily-report/:id/reaction", requireLogin, async (req, res) => {
   try {
+    const { stampId } = req.body;
+    if (stampId) {
+      const user = await User.findById(req.session.userId);
+      const employee = await Employee.findOne({ userId: user._id });
+      const userName = employee ? employee.name : user.username;
+      const report = await DailyReport.findById(req.params.id);
+      if (!report) return res.json({ ok: false });
+
+      const existing = (report.reactions || []).find(
+        (reaction) =>
+          String(reaction.stampId) === String(stampId) &&
+          String(reaction.userId) === String(user._id),
+      );
+      let stamp = null;
+      if (!existing) {
+        stamp = await Stamp.findOne({
+          _id: stampId,
+          $or: [{ scope: "team" }, { scope: "personal", createdBy: user._id }],
+        });
+        if (!stamp)
+          return res.json({ ok: false, error: "スタンプが見つかりません" });
+      }
+
+      if (existing) {
+        await DailyReport.findByIdAndUpdate(req.params.id, {
+          $pull: { reactions: { stampId, userId: user._id } },
+        });
+      } else {
+        await DailyReport.findByIdAndUpdate(req.params.id, {
+          $push: {
+            reactions: {
+              stampId,
+              stampUrl: `/api/chat/stamps/file/${stamp.gridfsId}`,
+              stampName: stamp.name,
+              userId: user._id,
+              userName,
+            },
+          },
+        });
+        if (String(report.userId) !== String(user._id)) {
+          await createNotification({
+            userId: report.userId,
+            type: "reaction",
+            title: `${userName} さんが ${stamp.name} を押しました`,
+            body: "",
+            link: `/hr/daily-report/${report._id}`,
+            fromUserId: user._id,
+            fromName: userName,
+          });
+        }
+      }
+
+      const updated = await DailyReport.findById(req.params.id);
+      const reactors = (updated.reactions || []).filter(
+        (reaction) => String(reaction.stampId) === String(stampId),
+      );
+      return res.json({
+        ok: true,
+        stampId: String(stampId),
+        stampUrl:
+          existing?.stampUrl ||
+          (stamp ? `/api/chat/stamps/file/${stamp.gridfsId}` : ""),
+        stampName: existing?.stampName || stamp?.name || "",
+        reacted: reactors.some(
+          (reaction) => String(reaction.userId) === String(user._id),
+        ),
+        count: reactors.length,
+        names: reactors.map((reaction) => reaction.userName || "?").join(", "),
+      });
+    }
+
     const { emoji } = req.body;
-    if (!STAMP_KEYS.includes(emoji)) return res.json({ ok: false });
+    if (!CHAT_EMOJIS.has(emoji) && !STAMP_KEYS.includes(emoji))
+      return res.json({ ok: false });
 
     const user = await User.findById(req.session.userId);
     const employee = await Employee.findOne({ userId: user._id });
@@ -6570,8 +6712,92 @@ router.post(
   requireLogin,
   async (req, res) => {
     try {
+      const { stampId } = req.body;
+      if (stampId) {
+        const user = await User.findById(req.session.userId);
+        const employee = await Employee.findOne({ userId: user._id });
+        const userName = employee ? employee.name : user.username;
+        const report = await DailyReport.findById(req.params.reportId);
+        if (!report) return res.json({ ok: false });
+
+        const comment = await DailyReportComment.findOne({
+          _id: req.params.commentId,
+          reportId: report._id,
+        });
+        if (!comment) return res.json({ ok: false });
+
+        const existing = (comment.reactions || []).find(
+          (reaction) =>
+            String(reaction.stampId) === String(stampId) &&
+            String(reaction.userId) === String(user._id),
+        );
+        let stamp = null;
+        if (!existing) {
+          stamp = await Stamp.findOne({
+            _id: stampId,
+            $or: [
+              { scope: "team" },
+              { scope: "personal", createdBy: user._id },
+            ],
+          });
+          if (!stamp)
+            return res.json({ ok: false, error: "スタンプが見つかりません" });
+        }
+
+        if (existing) {
+          comment.reactions = comment.reactions.filter(
+            (reaction) =>
+              String(reaction.stampId) !== String(stampId) ||
+              String(reaction.userId) !== String(user._id),
+          );
+        } else {
+          comment.reactions.push({
+            stampId,
+            stampUrl: `/api/chat/stamps/file/${stamp.gridfsId}`,
+            stampName: stamp.name,
+            userId: user._id,
+            userName,
+          });
+          if (
+            comment.authorId &&
+            String(comment.authorId) !== String(user._id)
+          ) {
+            await createNotification({
+              userId: comment.authorId,
+              type: "reaction",
+              title: `${userName} さんがコメントに ${stamp.name} を押しました`,
+              body: comment.text ? comment.text.substring(0, 60) : "",
+              link: `/hr/daily-report/${report._id}`,
+              fromUserId: user._id,
+              fromName: userName,
+            });
+          }
+        }
+        await comment.save();
+
+        const reactors = (comment.reactions || []).filter(
+          (reaction) => String(reaction.stampId) === String(stampId),
+        );
+        return res.json({
+          ok: true,
+          stampId: String(stampId),
+          stampUrl:
+            existing?.stampUrl ||
+            (stamp ? `/api/chat/stamps/file/${stamp.gridfsId}` : ""),
+          stampName: existing?.stampName || stamp?.name || "",
+          reacted: reactors.some(
+            (reaction) => String(reaction.userId) === String(user._id),
+          ),
+          count: reactors.length,
+          names: reactors
+            .map((reaction) => reaction.userName || "?")
+            .join(", "),
+        });
+      }
+
       const { emoji } = req.body;
-      if (!STAMP_KEYS.includes(emoji)) return res.json({ ok: false });
+      if (!CHAT_EMOJIS.has(emoji) && !STAMP_KEYS.includes(emoji))
+        return res.json({ ok: false });
 
       const user = await User.findById(req.session.userId);
       const employee = await Employee.findOne({ userId: user._id });
@@ -6580,7 +6806,10 @@ router.post(
       const report = await DailyReport.findById(req.params.reportId);
       if (!report) return res.json({ ok: false });
 
-      const comment = (report.comments || []).id(req.params.commentId);
+      const comment = await DailyReportComment.findOne({
+        _id: req.params.commentId,
+        reportId: report._id,
+      });
       if (!comment) return res.json({ ok: false });
 
       const alreadyReacted = (comment.reactions || []).some(
@@ -6611,7 +6840,7 @@ router.post(
         }
       }
 
-      await report.save();
+      await comment.save();
 
       // 常に最新データで返す
       const reactors = (comment.reactions || []).filter(
@@ -6665,19 +6894,19 @@ router.post(
         size: f.size,
       }));
 
-      await DailyReport.findByIdAndUpdate(req.params.id, {
-        $push: {
-          comments: {
-            authorId: user._id,
-            authorName,
-            text: text.trim(),
-            mentions: mentionIds,
-            attachments,
-          },
-        },
-      });
+      const report = await DailyReport.findById(req.params.id)
+        .select("userId")
+        .lean();
+      if (!report) return res.redirect("/hr/daily-report");
 
-      const report = await DailyReport.findById(req.params.id).lean();
+      await DailyReportComment.create({
+        reportId: report._id,
+        authorId: user._id,
+        authorName,
+        text: text.trim(),
+        mentions: mentionIds,
+        attachments,
+      });
 
       // 日報オーナーへの通知
       if (report && String(report.userId) !== String(user._id)) {
@@ -6726,11 +6955,10 @@ router.post(
       if (!text || !text.trim())
         return res.json({ ok: false, error: "テキストが空です" });
 
-      const report = await DailyReport.findById(req.params.reportId);
-      if (!report)
-        return res.json({ ok: false, error: "日報が見つかりません" });
-
-      const comment = report.comments.id(req.params.commentId);
+      const comment = await DailyReportComment.findOne({
+        _id: req.params.commentId,
+        reportId: req.params.reportId,
+      });
       if (!comment)
         return res.json({ ok: false, error: "コメントが見つかりません" });
 
@@ -6751,7 +6979,7 @@ router.post(
         req.files,
       );
 
-      await report.save();
+      await comment.save();
 
       const { escapeHtml: esc } = require("../lib/helpers");
       const html = esc(comment.text)
@@ -6762,8 +6990,7 @@ router.post(
         .replace(/\n/g, "<br>");
 
       // 添付ファイル表示HTMLを生成してフロントエンドへ返す
-      const updatedComment = report.comments.id(req.params.commentId);
-      const atts = updatedComment ? updatedComment.attachments || [] : [];
+      const atts = comment.attachments || [];
       let attachHtml = "";
       if (atts.length) {
         attachHtml =
@@ -6814,10 +7041,10 @@ router.post(
   requireLogin,
   async (req, res) => {
     try {
-      const report = await DailyReport.findById(req.params.reportId);
-      if (!report) return res.redirect("/hr/daily-report");
-
-      const comment = report.comments.id(req.params.commentId);
+      const comment = await DailyReportComment.findOne({
+        _id: req.params.commentId,
+        reportId: req.params.reportId,
+      });
       if (!comment)
         return res.redirect(`/hr/daily-report/${req.params.reportId}`);
 
@@ -6828,8 +7055,7 @@ router.post(
         return res.status(403).send("権限がありません");
       }
 
-      comment.deleteOne();
-      await report.save();
+      await comment.deleteOne();
       res.redirect(`/hr/daily-report/${req.params.reportId}`);
     } catch (e) {
       console.error(e);
