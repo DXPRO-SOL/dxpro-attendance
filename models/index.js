@@ -1644,6 +1644,7 @@ const PollSchema = new mongoose.Schema(
   {
     title: { type: String, required: true },
     description: { type: String, default: "" },
+    location: { type: String, default: "" }, // 開催場所（任意）
     creatorId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

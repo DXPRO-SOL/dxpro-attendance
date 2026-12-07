@@ -123,10 +123,20 @@ router.get('/poll/new', requireLogin, (req, res) => {
       .pn-input:focus,.pn-textarea:focus,.pn-select:focus{border-color:#0b5fff;box-shadow:0 0 0 3px rgba(11,95,255,.1);outline:none;background:#fff}
       .pn-textarea{resize:vertical;min-height:90px}
 
-      .pn-quickadd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#f7fbff;border:1.5px dashed #c7dcff;border-radius:12px;padding:12px;margin-bottom:14px}
+      .pn-quickadd{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#f7fbff;border:1.5px dashed #c7dcff;border-radius:12px;padding:12px;margin-bottom:10px}
       .pn-quickadd input[type=date],.pn-quickadd input[type=time]{padding:9px 10px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px;background:#fff}
       .pn-quickadd-btn{background:linear-gradient(90deg,#0b5fff,#184df2);color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:700;font-size:13px;cursor:pointer;white-space:nowrap}
       .pn-quickadd-label{font-size:12px;color:#6b7280;font-weight:700;margin-right:2px}
+
+      .pn-bulkgen{background:#fff7eb;border:1.5px dashed #ffd79a;border-radius:12px;padding:12px;margin-bottom:14px}
+      .pn-bulkgen-label{font-size:12px;color:#92610c;font-weight:700;margin-bottom:8px;display:block}
+      .pn-bulkgen-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+      .pn-bulkgen-row input[type=date],.pn-bulkgen-row input[type=time]{padding:9px 10px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:13px;background:#fff}
+      .pn-wd{display:flex;gap:4px;flex-wrap:wrap}
+      .pn-wd label{display:inline-flex;align-items:center;gap:4px;background:#fff;border:1.5px solid #e5e7eb;border-radius:8px;padding:6px 10px;font-size:12.5px;font-weight:700;color:#6b7280;cursor:pointer}
+      .pn-wd input{accent-color:#f59e0b}
+      .pn-wd input:checked + span{color:#92610c}
+      .pn-bulkgen-btn{background:#f59e0b;color:#fff;border:none;border-radius:8px;padding:9px 14px;font-weight:700;font-size:13px;cursor:pointer;white-space:nowrap}
 
       .pn-opt-list{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
       .pn-opt-row{display:flex;gap:8px;align-items:center}
@@ -151,7 +161,7 @@ router.get('/poll/new', requireLogin, (req, res) => {
       .pn-btn{display:inline-flex;align-items:center;gap:7px;padding:10px 22px;border-radius:10px;font-size:14px;font-weight:700;border:none;cursor:pointer;text-decoration:none}
       .pn-btn-primary{background:linear-gradient(90deg,#0b5fff,#184df2);color:#fff;box-shadow:0 6px 18px rgba(11,95,255,.25)}
       .pn-btn-ghost{background:#f1f5f9;color:#374151}
-      @media(max-width:640px){.pn-wrap{margin:0}.pn-card-head,.pn-card-body{padding:18px 16px}.pn-row{grid-template-columns:1fr}.pn-quickadd{flex-direction:column;align-items:stretch}}
+      @media(max-width:640px){.pn-wrap{margin:0}.pn-card-head,.pn-card-body{padding:18px 16px}.pn-row{grid-template-columns:1fr}.pn-quickadd{flex-direction:column;align-items:stretch}.pn-bulkgen-row{flex-direction:column;align-items:stretch}}
     </style>
     <div class="pn-wrap">
       <div class="pn-card">
@@ -163,7 +173,17 @@ router.get('/poll/new', requireLogin, (req, res) => {
           <form action="/poll" method="post" id="pollForm">
             <div class="pn-field">
               <label class="pn-label">タイトル</label>
-              <input type="text" name="title" class="pn-input" required placeholder="例: 忘年会の日程調査">
+              <input type="text" name="title" class="pn-input" required placeholder="例: 忘年会・新年会の日程調査">
+            </div>
+            <div class="pn-row">
+              <div class="pn-field">
+                <label class="pn-label">場所（任意）</label>
+                <input type="text" name="location" class="pn-input" placeholder="例: 新大久保">
+              </div>
+              <div class="pn-field">
+                <label class="pn-label">締切（任意）</label>
+                <input type="datetime-local" name="deadline" class="pn-input" lang="ja">
+              </div>
             </div>
             <div class="pn-field">
               <label class="pn-label">説明（任意）</label>
@@ -172,32 +192,46 @@ router.get('/poll/new', requireLogin, (req, res) => {
             <div class="pn-field">
               <label class="pn-label">選択肢（日程など）</label>
 
+              <div class="pn-bulkgen">
+                <span class="pn-bulkgen-label">🗓️ 毎週◯曜日の候補日をまとめて生成</span>
+                <div class="pn-bulkgen-row">
+                  <input type="date" id="bgFrom" lang="ja"> 〜 <input type="date" id="bgTo" lang="ja">
+                  <input type="time" id="bgTime" value="19:00" lang="ja">
+                </div>
+                <div class="pn-bulkgen-row">
+                  <div class="pn-wd">
+                    <label><input type="checkbox" value="0"><span>日</span></label>
+                    <label><input type="checkbox" value="1"><span>月</span></label>
+                    <label><input type="checkbox" value="2"><span>火</span></label>
+                    <label><input type="checkbox" value="3"><span>水</span></label>
+                    <label><input type="checkbox" value="4" checked><span>木</span></label>
+                    <label><input type="checkbox" value="5" checked><span>金</span></label>
+                    <label><input type="checkbox" value="6"><span>土</span></label>
+                  </div>
+                  <button type="button" class="pn-bulkgen-btn" id="bgAddBtn">候補日をまとめて追加</button>
+                </div>
+              </div>
+
               <div class="pn-quickadd">
-                <span class="pn-quickadd-label">📅 日程から追加:</span>
+                <span class="pn-quickadd-label">📅 1件だけ追加:</span>
                 <input type="date" id="qaDate" lang="ja">
                 <input type="time" id="qaTime" value="19:00" lang="ja">
                 <button type="button" class="pn-quickadd-btn" id="qaAddBtn">この日程を選択肢に追加</button>
               </div>
 
               <div class="pn-opt-list" id="optWrap">
-                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/20(金) 19:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
-                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/22(日) 18:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
+                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/18(木) 19:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
+                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/19(金) 19:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
               </div>
               <button type="button" class="pn-add-opt" id="addOptBtn">➕ 自由入力で選択肢を追加</button>
-              <div class="pn-hint">「日程から追加」で候補日を素早く追加するか、自由入力で任意のテキストを選択肢にできます（場所・企画案なども可）。</div>
+              <div class="pn-hint">候補日は「毎週◯曜日」や「1件だけ追加」で素早く登録でき、自由入力で任意のテキスト（会場候補・企画案など）も選択肢にできます。</div>
             </div>
-            <div class="pn-row">
-              <div class="pn-field">
-                <label class="pn-label">締切（任意）</label>
-                <input type="datetime-local" name="deadline" class="pn-input" lang="ja">
-              </div>
-              <div class="pn-field">
-                <label class="pn-label">回答方式</label>
-                <select name="allowMultiple" class="pn-select">
-                  <option value="1" selected>複数の選択肢に投票できる（日程調査向け）</option>
-                  <option value="">1つだけ選択できる</option>
-                </select>
-              </div>
+            <div class="pn-field">
+              <label class="pn-label">回答方式</label>
+              <select name="allowMultiple" class="pn-select">
+                <option value="1" selected>複数の選択肢に投票できる（日程調査向け）</option>
+                <option value="">1つだけ選択できる</option>
+              </select>
             </div>
             <div class="pn-switchcard">
               <div>
@@ -215,12 +249,17 @@ router.get('/poll/new', requireLogin, (req, res) => {
       </div>
     </div>
     <script>
+      var WD = ['日','月','火','水','木','金','土'];
       function pnMakeOptRow(value){
         const row = document.createElement('div');
         row.className = 'pn-opt-row';
         row.innerHTML = '<span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" placeholder="選択肢を入力"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button>';
         if (value) row.querySelector('input').value = value;
         return row;
+      }
+      function pnLabelFor(dt, tm){
+        const wd = WD[dt.getDay()];
+        return (dt.getMonth()+1) + '/' + dt.getDate() + '(' + wd + ')' + (tm ? ' ' + tm + '〜' : '');
       }
       document.getElementById('addOptBtn').addEventListener('click', function(){
         document.getElementById('optWrap').appendChild(pnMakeOptRow(''));
@@ -231,9 +270,28 @@ router.get('/poll/new', requireLogin, (req, res) => {
         if (!d) { alert('日付を選択してください'); return; }
         const parts = d.split('-');
         const dt = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-        const wd = ['日','月','火','水','木','金','土'][dt.getDay()];
-        const label = (parts[1]) + '/' + (parts[2]) + '(' + wd + ')' + (tm ? ' ' + tm + '〜' : '');
-        document.getElementById('optWrap').appendChild(pnMakeOptRow(label));
+        document.getElementById('optWrap').appendChild(pnMakeOptRow(pnLabelFor(dt, tm)));
+      });
+      document.getElementById('bgAddBtn').addEventListener('click', function(){
+        const fromV = document.getElementById('bgFrom').value;
+        const toV = document.getElementById('bgTo').value;
+        const tm = document.getElementById('bgTime').value || '';
+        if (!fromV || !toV) { alert('開始日と終了日を選択してください'); return; }
+        const checked = Array.prototype.slice.call(document.querySelectorAll('.pn-wd input:checked')).map(function(c){ return Number(c.value); });
+        if (!checked.length) { alert('曜日を1つ以上選択してください'); return; }
+        const fp = fromV.split('-'), tp = toV.split('-');
+        let cur = new Date(Number(fp[0]), Number(fp[1]) - 1, Number(fp[2]));
+        const end = new Date(Number(tp[0]), Number(tp[1]) - 1, Number(tp[2]));
+        const wrap = document.getElementById('optWrap');
+        let count = 0;
+        while (cur <= end && count < 60) {
+          if (checked.indexOf(cur.getDay()) >= 0) {
+            wrap.appendChild(pnMakeOptRow(pnLabelFor(cur, tm)));
+            count++;
+          }
+          cur = new Date(cur.getFullYear(), cur.getMonth(), cur.getDate() + 1);
+        }
+        if (!count) alert('指定期間内に該当する曜日がありませんでした');
       });
     </script>
   `);
@@ -251,6 +309,7 @@ router.post('/poll', requireLogin, async (req, res) => {
     const poll = await Poll.create({
       title: String(req.body.title).trim(),
       description: req.body.description ? String(req.body.description).trim() : '',
+      location: req.body.location ? String(req.body.location).trim() : '',
       creatorId: req.session.userId,
       options: options.map(label => ({ label, votedBy: [] })),
       allowMultiple: !!req.body.allowMultiple,
@@ -348,7 +407,7 @@ router.get('/poll/:id', requireLogin, async (req, res) => {
           <div class="pv-head">
             <h2>🗳️ ${escapeHtml(poll.title)}${isClosed ? '<span class="pv-closed-badge">締切済み</span>' : ''}</h2>
             ${poll.description ? `<p>${escapeHtml(poll.description)}</p>` : ''}
-            <div class="pv-meta">作成者: ${escapeHtml(creator ? (creator.name || creator.username) : '不明')}　|　締切: ${poll.deadline ? fmt(poll.deadline) : 'なし'}　|　${poll.allowMultiple ? '複数選択可' : '単一選択'}${poll.isAnonymous ? '　|　匿名投票' : ''}</div>
+            <div class="pv-meta">${poll.location ? `📍 ${escapeHtml(poll.location)}　|　` : ''}作成者: ${escapeHtml(creator ? (creator.name || creator.username) : '不明')}　|　締切: ${poll.deadline ? fmt(poll.deadline) : 'なし'}　|　${poll.allowMultiple ? '複数選択可' : '単一選択'}${poll.isAnonymous ? '　|　匿名投票' : ''}</div>
           </div>
           <div class="pv-body">
             <form action="/poll/${poll._id}/vote" method="post">
@@ -446,6 +505,7 @@ router.post('/poll/:id/duplicate', requireLogin, async (req, res) => {
     const copy = await Poll.create({
       title: `${poll.title}（コピー）`,
       description: poll.description || '',
+      location: poll.location || '',
       creatorId: req.session.userId,
       options: (poll.options || []).map(o => ({ label: o.label, votedBy: [] })),
       allowMultiple: poll.allowMultiple,
@@ -541,6 +601,7 @@ router.get('/poll/:id/edit', requireLogin, async (req, res) => {
           <div class="pn-card-body">
             <form action="/poll/${poll._id}/edit" method="post">
               <div class="pn-field"><label class="pn-label">タイトル</label><input type="text" name="title" class="pn-input" value="${escapeHtml(poll.title)}" required></div>
+              <div class="pn-field"><label class="pn-label">場所（任意）</label><input type="text" name="location" class="pn-input" value="${escapeHtml(poll.location || '')}" placeholder="例: 新大久保"></div>
               <div class="pn-field"><label class="pn-label">説明（任意）</label><textarea name="description" class="pn-textarea">${escapeHtml(poll.description || '')}</textarea></div>
               <div class="pn-field">
                 <label class="pn-label">選択肢</label>
@@ -602,6 +663,7 @@ router.post('/poll/:id/edit', requireLogin, async (req, res) => {
     (poll.options || []).forEach(o => { oldVotesByLabel[o.label] = o.votedBy || []; });
     poll.title = String(req.body.title).trim();
     poll.description = req.body.description ? String(req.body.description).trim() : '';
+    poll.location = req.body.location ? String(req.body.location).trim() : '';
     poll.options = options.map(label => ({ label, votedBy: oldVotesByLabel[label] || [] }));
     poll.allowMultiple = !!req.body.allowMultiple;
     poll.isAnonymous = !!req.body.isAnonymous;
