@@ -167,18 +167,18 @@ router.get('/poll/new', requireLogin, (req, res) => {
       <div class="pn-card">
         <div class="pn-card-head">
           <h2>🗳️ 新規投票作成</h2>
-          <p>例：忘年会・新年会の参加可能な日程を調査する</p>
+          <p>日程調整などの簡易アンケートを作成できます</p>
         </div>
         <div class="pn-card-body">
           <form action="/poll" method="post" id="pollForm">
             <div class="pn-field">
               <label class="pn-label">タイトル</label>
-              <input type="text" name="title" class="pn-input" required placeholder="例: 忘年会・新年会の日程調査">
+              <input type="text" name="title" class="pn-input" required placeholder="タイトルを入力してください">
             </div>
             <div class="pn-row">
               <div class="pn-field">
                 <label class="pn-label">場所（任意）</label>
-                <input type="text" name="location" class="pn-input" placeholder="例: 新大久保">
+                <input type="text" name="location" class="pn-input" placeholder="開催場所を入力してください">
               </div>
               <div class="pn-field">
                 <label class="pn-label">締切（任意）</label>
@@ -220,8 +220,8 @@ router.get('/poll/new', requireLogin, (req, res) => {
               </div>
 
               <div class="pn-opt-list" id="optWrap">
-                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/18(木) 19:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
-                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="例: 12/19(金) 19:00〜"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
+                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="選択肢を入力してください"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
+                <div class="pn-opt-row"><span class="pn-opt-handle">⠿</span><input type="text" name="options[]" class="pn-input" required placeholder="選択肢を入力してください"><button type="button" class="pn-opt-remove" onclick="this.parentElement.remove()">✕</button></div>
               </div>
               <button type="button" class="pn-add-opt" id="addOptBtn">➕ 自由入力で選択肢を追加</button>
               <div class="pn-hint">候補日は「毎週◯曜日」や「1件だけ追加」で素早く登録でき、自由入力で任意のテキスト（会場候補・企画案など）も選択肢にできます。</div>
@@ -601,7 +601,7 @@ router.get('/poll/:id/edit', requireLogin, async (req, res) => {
           <div class="pn-card-body">
             <form action="/poll/${poll._id}/edit" method="post">
               <div class="pn-field"><label class="pn-label">タイトル</label><input type="text" name="title" class="pn-input" value="${escapeHtml(poll.title)}" required></div>
-              <div class="pn-field"><label class="pn-label">場所（任意）</label><input type="text" name="location" class="pn-input" value="${escapeHtml(poll.location || '')}" placeholder="例: 新大久保"></div>
+              <div class="pn-field"><label class="pn-label">場所（任意）</label><input type="text" name="location" class="pn-input" value="${escapeHtml(poll.location || '')}" placeholder="開催場所を入力してください"></div>
               <div class="pn-field"><label class="pn-label">説明（任意）</label><textarea name="description" class="pn-textarea">${escapeHtml(poll.description || '')}</textarea></div>
               <div class="pn-field">
                 <label class="pn-label">選択肢</label>
