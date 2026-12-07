@@ -3,7 +3,7 @@
 // ==============================
 const router = require('express').Router();
 const moment = require('moment-timezone');
-const { Poll, User, Notification } = require('../models');
+const { Poll, User, Employee, Notification } = require('../models');
 const { requireLogin } = require('../middleware/auth');
 const { escapeHtml } = require('../lib/helpers');
 const { renderPage } = require('../lib/renderPage');
@@ -11,6 +11,20 @@ const { t } = require('../lib/i18n');
 
 function fmt(d) {
   return d ? moment(d).tz('Asia/Tokyo').format('YYYY/MM/DD HH:mm') : '';
+}
+
+// ユーザーIDの配列から「表示名」のマップを作成（Employee.name優先、なければUser.username）
+async function buildNameMap(userIds) {
+  const ids = [...new Set((userIds || []).map(id => String(id)))].filter(Boolean);
+  if (!ids.length) return {};
+  const [users, employees] = await Promise.all([
+    User.find({ _id: { $in: ids } }).select('username name').lean(),
+    Employee.find({ userId: { $in: ids } }).select('userId name').lean(),
+  ]);
+  const map = {};
+  users.forEach(u => { map[String(u._id)] = u.name || u.username || '不明'; });
+  employees.forEach(e => { if (e.userId) map[String(e.userId)] = e.name || map[String(e.userId)]; });
+  return map;
 }
 
 // ─── 一覧 ─────────────────────────────────────────────
@@ -24,10 +38,7 @@ router.get('/poll', requireLogin, async (req, res) => {
     else if (filter === 'mine') query.creatorId = req.session.userId;
 
     const polls = await Poll.find(query).sort({ createdAt: -1 }).limit(200).lean();
-    const userIds = [...new Set(polls.map(p => String(p.creatorId)))];
-    const users = await User.find({ _id: { $in: userIds } }).select('name username').lean();
-    const nameMap = {};
-    users.forEach(u => { nameMap[String(u._id)] = u.name || u.username || ''; });
+    const nameMap = await buildNameMap(polls.map(p => p.creatorId));
 
     let filteredPolls = polls;
     if (filter === 'not_voted') {
@@ -59,7 +70,7 @@ router.get('/poll', requireLogin, async (req, res) => {
     ];
     const tabsHtml = tabs.map(tb => `<a href="/poll?filter=${tb.key}" class="pl-tab ${filter === tb.key ? 'pl-tab-active' : ''}">${tb.label}</a>`).join('');
 
-    renderPage(req, res, t('poll.list_title', lang) || '投票', t('poll.list_heading', lang) || '投票一覧', `
+    renderPage(req, res, '投票', '投票一覧', `
       <style>
         .pl-wrap{max-width:1100px;margin:0 auto}
         .pl-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:10px}
@@ -108,7 +119,7 @@ router.get('/poll', requireLogin, async (req, res) => {
 // ─── 新規作成フォーム ─────────────────────────────────
 router.get('/poll/new', requireLogin, (req, res) => {
   const lang = (req.session && req.session.lang) ? req.session.lang : 'ja';
-  renderPage(req, res, t('poll.new_title', lang) || '新規投票作成', t('poll.new_heading', lang) || '新規投票作成', `
+  renderPage(req, res, '新規投票作成', '新規投票作成', `
     <style>
       .pn-wrap{max-width:760px;margin:0 auto}
       .pn-card{background:#fff;border-radius:20px;box-shadow:0 8px 40px rgba(11,36,64,.10);overflow:hidden}
@@ -350,10 +361,8 @@ router.get('/poll/:id', requireLogin, async (req, res) => {
     if (!poll) return res.status(404).send('投票が見つかりません');
 
     const voterIds = [...new Set(poll.options.flatMap(o => (o.votedBy || []).map(id => String(id))))];
-    const voters = await User.find({ _id: { $in: voterIds } }).select('name username').lean();
-    const nameMap = {};
-    voters.forEach(u => { nameMap[String(u._id)] = u.name || u.username || '不明'; });
-    const creator = await User.findById(poll.creatorId).select('name username').lean();
+    const nameMap = await buildNameMap([...voterIds, String(poll.creatorId)]);
+    const creatorName = nameMap[String(poll.creatorId)] || '不明';
     const myId = String(req.session.userId);
     const isOwner = String(poll.creatorId) === myId || req.session.isAdmin;
     const isClosed = poll.status === 'closed';
@@ -376,7 +385,7 @@ router.get('/poll/:id', requireLogin, async (req, res) => {
         </div>`;
     }).join('');
 
-    renderPage(req, res, t('poll.detail_title', lang) || poll.title, poll.title, `
+    renderPage(req, res, poll.title, poll.title, `
       <style>
         .pv-wrap{max-width:760px;margin:0 auto}
         .pv-card{background:#fff;border-radius:20px;box-shadow:0 8px 40px rgba(11,36,64,.10);overflow:hidden}
@@ -387,10 +396,10 @@ router.get('/poll/:id', requireLogin, async (req, res) => {
         .pv-body{padding:32px}
         .pv-opt{border:1.5px solid #e5e7eb;border-radius:12px;padding:14px 16px;margin-bottom:12px;transition:border .15s}
         .pv-opt-checked{border-color:#0b5fff;background:#f5f9ff}
-        .pv-opt-label{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:14px;font-weight:600;color:#1f2937}
-        .pv-opt-label input{width:17px;height:17px}
-        .pv-opt-text{flex:1}
-        .pv-opt-count{font-size:12px;color:#0b5fff;font-weight:800}
+        .pv-opt-label{display:flex !important;flex-direction:row !important;align-items:center !important;gap:10px;cursor:pointer;font-size:14px;font-weight:600;color:#1f2937;text-align:left;margin:0}
+        .pv-opt-label input{width:18px;height:18px;flex:0 0 auto;margin:0;accent-color:#0b5fff}
+        .pv-opt-text{flex:1;text-align:left;display:inline-block}
+        .pv-opt-count{font-size:12px;color:#0b5fff;font-weight:800;flex:0 0 auto;white-space:nowrap}
         .pv-opt-bar{height:6px;background:#eef2f7;border-radius:999px;margin-top:8px;overflow:hidden}
         .pv-opt-bar-fill{height:100%;background:linear-gradient(90deg,#0b5fff,#184df2);border-radius:999px}
         .pv-opt-names{font-size:12px;color:#6b7280;margin-top:8px}
@@ -407,7 +416,7 @@ router.get('/poll/:id', requireLogin, async (req, res) => {
           <div class="pv-head">
             <h2>🗳️ ${escapeHtml(poll.title)}${isClosed ? '<span class="pv-closed-badge">締切済み</span>' : ''}</h2>
             ${poll.description ? `<p>${escapeHtml(poll.description)}</p>` : ''}
-            <div class="pv-meta">${poll.location ? `📍 ${escapeHtml(poll.location)}　|　` : ''}作成者: ${escapeHtml(creator ? (creator.name || creator.username) : '不明')}　|　締切: ${poll.deadline ? fmt(poll.deadline) : 'なし'}　|　${poll.allowMultiple ? '複数選択可' : '単一選択'}${poll.isAnonymous ? '　|　匿名投票' : ''}</div>
+            <div class="pv-meta">${poll.location ? `📍 ${escapeHtml(poll.location)}　|　` : ''}作成者: ${escapeHtml(creatorName)}　|　締切: ${poll.deadline ? fmt(poll.deadline) : 'なし'}　|　${poll.allowMultiple ? '複数選択可' : '単一選択'}${poll.isAnonymous ? '　|　匿名投票' : ''}</div>
           </div>
           <div class="pv-body">
             <form action="/poll/${poll._id}/vote" method="post">
