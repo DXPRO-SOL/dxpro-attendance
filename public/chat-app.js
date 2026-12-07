@@ -1300,14 +1300,15 @@
   }
 
   function pickStampFromPicker(url, name) {
-    const picker = document.getElementById("sc-emoji-picker");
-    if (picker) picker.style.display = "none";
     if (emojiForMsgId) {
       // リアクションモード：スタンプをリアクションとして付ける
+      const picker = document.getElementById("sc-emoji-picker");
+      if (picker) picker.style.display = "none";
       toggleStampReact(emojiForMsgId, url, name);
       emojiForMsgId = null;
     } else {
       // 通常モード：絵文字と同様にプレビューエリアへ入力
+      // ピッカーは開いたままにして、複数のスタンプを連続で追加できるようにする
       pickStamp(url, name);
     }
   }
