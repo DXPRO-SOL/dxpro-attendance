@@ -7,7 +7,9 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "migrate:daily-report-comments": "node scripts/migrate-daily-report-comments.js",
+    "migrate:daily-report-comments:apply": "node scripts/migrate-daily-report-comments.js --apply"
   },
   "keywords": [],
   "author": "",
