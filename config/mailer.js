@@ -143,23 +143,36 @@ async function sendMail({ to, from, subject, text, html, attachments } = {}) {
         return;
     }
 
-    // 4) SMTP フォールバック（一時的な接続断の場合は1回だけ自動リトライ）
+    // 4) SMTP フォールバック（一時的な接続断・応答遅延の場合は複数回自動リトライ）
     const mailOptions = { from: senderEmail, to, subject, text, html, attachments };
-    try {
-        const info = await transporter.sendMail(mailOptions);
-        console.log('SMTP: メール送信成功', to, 'messageId=', info && info.messageId);
-        return;
-    } catch (e) {
-        const transientCodes = ['ECONNRESET', 'ETIMEDOUT', 'ESOCKET', 'ECONNECTION'];
-        if (transientCodes.includes(e.code)) {
-            console.warn('SMTP: 一時的なエラーのため再送信します', to, e.code);
-            await new Promise((r) => setTimeout(r, 1500));
+    const transientCodes = ['ECONNRESET', 'ETIMEDOUT', 'ESOCKET', 'ECONNECTION', 'EAUTH', 'ETIMEOUT'];
+    // SMTPの一時エラー応答コード（4xx系）も再送対象に含める（Brevo等が一時的に
+    // 混雑・レート制限している場合、451/450/421等で弾かれることがあるため）
+    const isTransientResponseCode = (code) =>
+        typeof code === 'number' && code >= 400 && code < 500;
+    const maxAttempts = 3;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
             const info = await transporter.sendMail(mailOptions);
-            console.log('SMTP: メール送信成功（リトライ）', to, 'messageId=', info && info.messageId);
+            console.log(
+                'SMTP: メール送信成功', to,
+                attempt > 1 ? `（${attempt}回目）` : '',
+                'messageId=', info && info.messageId,
+            );
             return;
+        } catch (e) {
+            lastErr = e;
+            const transient =
+                transientCodes.includes(e.code) || isTransientResponseCode(e.responseCode);
+            console.error(
+                `SMTP送信エラー（試行${attempt}/${maxAttempts}） to=${to} code=${e.code} responseCode=${e.responseCode} message=${e.message}`,
+            );
+            if (!transient || attempt === maxAttempts) break;
+            await new Promise((r) => setTimeout(r, 1500 * attempt));
         }
-        throw e;
     }
+    throw lastErr;
 }
 
 module.exports = { sendMail, transporter };

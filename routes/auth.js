@@ -1264,13 +1264,15 @@ router.post("/login", async (req, res) => {
         html: `<div style="font-family:sans-serif;padding:20px;"><h2 style="color:#2d5bb9;">NOKORI ログイン確認コード</h2><p>以下の6桁のコードをログイン画面に入力してください（有効期限：10分）。</p><div style="font-size:32px;font-weight:800;letter-spacing:6px;background:#f4f5f7;padding:16px 24px;border-radius:10px;display:inline-block;margin:12px 0;">${code}</div><p style="color:#5f6672;font-size:13px;">心当たりがない場合はこのメールを無視してください。</p></div>`,
       });
     } catch (mailErr) {
-      console.error("2FAメール送信エラー:", mailErr.message);
+      console.error(
+        `2FAメール送信エラー: user=${user.username} to=${user.email} code=${mailErr.code} responseCode=${mailErr.responseCode} message=${mailErr.message}`,
+      );
       // メール送信に失敗した場合は2FAをスキップしてログインさせる（ロックアウト防止）
       await establishSession(req, user);
       await writeAuditLog(req, {
         action: "login",
         category: "auth",
-        detail: `ログイン成功（2FAメール送信失敗のためスキップ / 管理者: ${user.isAdmin ? "はい" : "いいえ"}）`,
+        detail: `ログイン成功（2FAメール送信失敗のためスキップ / 管理者: ${user.isAdmin ? "はい" : "いいえ"} / エラー: ${mailErr.code || mailErr.responseCode || mailErr.message || "不明"}）`,
         userId: user._id,
         username: user.username,
       });
