@@ -16,40 +16,131 @@ function requireLogin(req, res, next) {
   next();
 }
 
+function getId(value) {
+  return value ? String(value._id || value) : null;
+}
+
+async function getOrganizationChartData() {
+  const [departments, employeeDocs] = await Promise.all([
+    Department.find({ isActive: true }).sort({ order: 1 }).lean(),
+    Employee.find().lean(),
+  ]);
+  const employees = employeeDocs.map((employee) => ({
+    id: getId(employee._id),
+    name: employee.name || "不明",
+    position: employee.position || "",
+    orgRole: employee.orgRole || "employee",
+    departmentId: getId(employee.departmentId),
+    reportsTo: getId(employee.reportsTo),
+    concurrentDepts: employee.concurrentDepts || [],
+  }));
+  const employeeMap = new Map(
+    employees.map((employee) => [employee.id, employee]),
+  );
+  const departmentMap = new Map(
+    departments.map((department) => {
+      const id = getId(department._id);
+      const managerId = getId(department.managerId);
+      return [
+        id,
+        {
+          id,
+          name: department.name || "",
+          code: department.code || "",
+          description: department.description || "",
+          parentId: getId(department.parentId),
+          managerId,
+          manager: managerId ? employeeMap.get(managerId) || null : null,
+          members: [],
+          children: [],
+        },
+      ];
+    }),
+  );
+  const roots = [];
+
+  for (const employee of employees) {
+    const department = departmentMap.get(employee.departmentId);
+    if (department) department.members.push(employee);
+  }
+  for (const department of departmentMap.values()) {
+    const parent = departmentMap.get(department.parentId);
+    if (parent) parent.children.push(department);
+    else roots.push(department);
+  }
+
+  const visitedDepartments = new Set();
+  function visitDepartment(department) {
+    if (visitedDepartments.has(department.id)) return;
+    visitedDepartments.add(department.id);
+    department.children = department.children.filter((child) => {
+      if (visitedDepartments.has(child.id)) return false;
+      visitDepartment(child);
+      return true;
+    });
+  }
+  roots.forEach(visitDepartment);
+  for (const department of departmentMap.values()) {
+    if (visitedDepartments.has(department.id)) continue;
+    department.parentId = null;
+    roots.push(department);
+    visitDepartment(department);
+  }
+
+  const relationships = [];
+  for (const department of departmentMap.values()) {
+    if (department.parentId && departmentMap.has(department.parentId)) {
+      relationships.push({
+        from: department.parentId,
+        to: department.id,
+        type: "department",
+      });
+    }
+    if (department.managerId && employeeMap.has(department.managerId)) {
+      relationships.push({
+        from: department.managerId,
+        to: department.id,
+        type: "manager",
+      });
+    }
+  }
+  for (const employee of employees) {
+    if (employee.reportsTo && employeeMap.has(employee.reportsTo)) {
+      relationships.push({
+        from: employee.reportsTo,
+        to: employee.id,
+        type: "reportsTo",
+      });
+    }
+  }
+
+  return {
+    roots,
+    employees,
+    relationships,
+    departmentCount: departmentMap.size,
+    employeeCount: employees.length,
+  };
+}
+
+router.get("/organization/api", requireLogin, async (req, res) => {
+  try {
+    res.json({ ok: true, ...(await getOrganizationChartData()) });
+  } catch (error) {
+    console.error("Organization chart API error:", error);
+    res.status(500).json({ ok: false, error: "組織図を取得できませんでした" });
+  }
+});
+
 // ─────────────────────────────────────────────────────────────
 // GET /organization - 組織図（全員閲覧可）
 // ─────────────────────────────────────────────────────────────
 router.get("/organization", requireLogin, async (req, res) => {
-  const employee = await Employee.findOne({
-    userId: req.session.userId,
-  }).lean();
-  const depts = await Department.find({ isActive: true })
-    .sort({ order: 1 })
-    .lean();
-  const employees = await Employee.find().lean();
-  const users = await User.find().lean();
-
-  const userMap = Object.fromEntries(users.map((u) => [u._id.toString(), u]));
-
-  // 部署ツリー構築
-  const deptMap = Object.fromEntries(
-    depts.map((d) => [d._id.toString(), { ...d, children: [], members: [] }]),
-  );
-  const roots = [];
-  for (const d of depts) {
-    if (d.parentId && deptMap[d.parentId.toString()]) {
-      deptMap[d.parentId.toString()].children.push(deptMap[d._id.toString()]);
-    } else {
-      roots.push(deptMap[d._id.toString()]);
-    }
-  }
-  // 社員を部署にひも付け
-  for (const emp of employees) {
-    const key = emp.departmentId?.toString();
-    if (key && deptMap[key]) {
-      deptMap[key].members.push(emp);
-    }
-  }
+  const [employee, chartData] = await Promise.all([
+    Employee.findOne({ userId: req.session.userId }).lean(),
+    getOrganizationChartData(),
+  ]);
+  const { roots, employees } = chartData;
 
   const ROLE_LABEL = {
     admin: "管理者",
@@ -64,42 +155,57 @@ router.get("/organization", requireLogin, async (req, res) => {
     employee: "#64748b",
   };
 
-  function renderNode(dept, level = 0) {
-    const indent = level * 28;
-    const mgr = dept.managerId
-      ? employees.find((e) => e._id.toString() === dept.managerId.toString())
-      : null;
+  function escapeOrgHtml(value) {
+    return String(value ?? "").replace(
+      /[&<>"']/g,
+      (character) =>
+        ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        })[character],
+    );
+  }
+
+  function renderNode(dept) {
     const memberHtml = dept.members
       .map((m) => {
-        const u = userMap[m.userId?.toString()] || {};
         const role = m.orgRole || "employee";
         return `<div class="org-member">
-                <div class="org-avatar" style="background:${ROLE_COLOR[role] || "#64748b"}">${(m.name || "?").charAt(0)}</div>
-                <div>
-                    <div class="org-member-name">${m.name}</div>
-                    <div class="org-member-role">${m.position} <span class="org-role-badge" style="background:${ROLE_COLOR[role]}">${ROLE_LABEL[role] || role}</span></div>
-                    ${m.concurrentDepts && m.concurrentDepts.length ? `<div class="org-concurrent">兼務: ${m.concurrentDepts.join("、")}</div>` : ""}
+                <div class="org-avatar" style="background:${ROLE_COLOR[role] || "#64748b"}">${escapeOrgHtml((m.name || "?").charAt(0))}</div>
+                <div class="org-member-info">
+                    <div class="org-member-name">${escapeOrgHtml(m.name || "不明")}</div>
+                    <div class="org-member-role">${escapeOrgHtml(m.position)}
+                      <span class="org-role-badge" style="background:${ROLE_COLOR[role] || "#64748b"}">${escapeOrgHtml(ROLE_LABEL[role] || role)}</span>
+                    </div>
+                    ${m.concurrentDepts && m.concurrentDepts.length ? `<div class="org-concurrent">兼務: ${escapeOrgHtml(m.concurrentDepts.join("、"))}</div>` : ""}
                 </div>
             </div>`;
       })
       .join("");
 
     return `
-        <div class="org-dept-node" style="margin-left:${indent}px">
-            <div class="org-dept-header">
-                <span class="org-dept-icon">🏢</span>
-                <span class="org-dept-name">${dept.name}</span>
-                ${dept.code ? `<span class="org-dept-code">${dept.code}</span>` : ""}
-                ${mgr ? `<span class="org-dept-mgr">👤 ${mgr.name}</span>` : ""}
-                <span class="org-dept-count">${dept.members.length}名</span>
-            </div>
-            ${memberHtml ? `<div class="org-members">${memberHtml}</div>` : ""}
-            ${dept.children.map((c) => renderNode(c, level + 1)).join("")}
-        </div>`;
+        <li class="org-tree-node" data-dept-id="${escapeOrgHtml(dept.id)}">
+            <section class="org-dept-card">
+                <header class="org-dept-header">
+                    <span class="org-dept-icon" aria-hidden="true">▦</span>
+                    <div class="org-dept-heading">
+                <h2 class="org-dept-name"><button type="button" class="org-dept-open" data-dept-id="${escapeOrgHtml(dept.id)}" aria-label="${escapeOrgHtml(dept.name)}の詳細を表示">${escapeOrgHtml(dept.name)}</button></h2>
+                        ${dept.code ? `<span class="org-dept-code">${escapeOrgHtml(dept.code)}</span>` : ""}
+                    </div>
+                    <span class="org-dept-count">${dept.members.length}<small>名</small></span>
+                </header>
+            ${dept.manager ? `<div class="org-dept-manager"><span class="org-manager-label">部門長</span><span class="org-manager-name">${escapeOrgHtml(dept.manager.name)}</span></div>` : ""}
+                ${memberHtml ? `<div class="org-members">${memberHtml}</div>` : `<div class="org-members-empty">所属メンバーなし</div>`}
+            </section>
+            ${dept.children.length ? `<ul class="org-tree-children">${dept.children.map((child) => renderNode(child)).join("")}</ul>` : ""}
+        </li>`;
   }
 
   const treeHtml = roots.length
-    ? roots.map((r) => renderNode(r)).join("")
+    ? `<div class="org-chart" role="region" aria-label="組織図" tabindex="0"><ul class="org-tree">${roots.map((root) => renderNode(root)).join("")}</ul></div>`
     : `
         <div style="text-align:center;padding:60px;color:#94a3b8">
             <div style="font-size:40px;margin-bottom:12px">🏢</div>
@@ -110,28 +216,90 @@ router.get("/organization", requireLogin, async (req, res) => {
   const content = `
     <style>
         .page-content { max-width:100% !important; }
-        .org-wrap { width:100%;max-width:100%;margin:0 auto;padding:24px 16px }
+        .org-wrap { width:100%;max-width:100%;margin:0 auto;padding:24px 16px;color:#1f2937 }
         .org-hero { background:linear-gradient(135deg,#1e3a8a,#3b82f6);color:#fff;border-radius:14px;padding:22px 28px;margin-bottom:24px;display:flex;justify-content:space-between;align-items:center }
         .org-hero h1 { margin:0;font-size:21px }
-        .org-dept-node { margin-bottom:6px }
-        .org-dept-header { display:flex;align-items:center;gap:8px;background:#1e293b;color:#fff;border-radius:10px;padding:12px 18px;margin-bottom:2px;flex-wrap:wrap }
-        .org-dept-name { font-weight:700;font-size:15px }
-        .org-dept-code { font-size:11px;background:rgba(255,255,255,.15);padding:2px 8px;border-radius:4px }
-        .org-dept-mgr { font-size:12px;color:#93c5fd }
-        .org-dept-count { margin-left:auto;font-size:12px;color:#94a3b8 }
-        .org-members { display:flex;flex-wrap:wrap;gap:10px;padding:10px 18px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:0 0 10px 10px;margin-bottom:6px }
-        .org-member { display:flex;align-items:center;gap:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:8px 12px;min-width:180px }
-        .org-avatar { width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:15px;flex-shrink:0 }
-        .org-member-name { font-weight:600;font-size:13px }
-        .org-member-role { font-size:11px;color:#64748b;display:flex;align-items:center;gap:4px }
-        .org-role-badge { color:#fff;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700 }
-        .org-concurrent { font-size:10px;color:#f59e0b;margin-top:2px }
+        .org-actions { display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 4px 10px }
+        .org-summary { color:#64748b;font-size:12px }
+        .org-action-buttons { display:flex;gap:6px }
+        .org-action-btn { display:inline-flex;align-items:center;gap:6px;padding:7px 10px;border:1px solid #d5dfdc;border-radius:6px;background:#fff;color:#355451;font-family:inherit;font-size:12px;font-weight:600;cursor:pointer }
+        .org-action-btn:hover { background:#f2f8f6;border-color:#9bbab2 }
+        .org-chart { width:100%;overflow:auto;padding:20px 12px 32px;overscroll-behavior-x:contain }
+        .org-tree,.org-tree-children { position:relative;display:flex;justify-content:center;width:max-content;min-width:100%;margin:0;padding:24px 0 0;list-style:none }
+        .org-tree { padding-top:0 }
+        .org-tree-node { position:relative;display:flex;flex-direction:column;align-items:center;padding:24px 14px 0;text-align:left }
+        .org-tree > .org-tree-node { padding-top:0 }
+        .org-tree > .org-tree-node::before,.org-tree > .org-tree-node::after { display:none }
+        .org-tree-node::before,.org-tree-node::after { content:"";position:absolute;top:0;right:50%;width:50%;height:24px;border-top:1px solid #cbd5e1 }
+        .org-tree-node::after { right:auto;left:50%;border-left:1px solid #cbd5e1 }
+        .org-tree-node:first-child::before,.org-tree-node:last-child::after { border:0 }
+        .org-tree-node:last-child::before { border-right:1px solid #cbd5e1;border-radius:0 6px 0 0 }
+        .org-tree-node:first-child::after { border-radius:6px 0 0 0 }
+        .org-tree-node:only-child { padding-top:24px }
+        .org-tree > .org-tree-node:only-child { padding-top:0 }
+        .org-tree > .org-tree-node:only-child::before,.org-tree > .org-tree-node:only-child::after { display:none }
+        .org-tree-children > .org-tree-node:only-child::before { display:none }
+        .org-tree-children > .org-tree-node:only-child::after { display:block;border:0;border-left:1px solid #cbd5e1 }
+        .org-tree-children::before { content:"";position:absolute;top:0;left:50%;height:24px;border-left:1px solid #cbd5e1 }
+        .org-dept-card { width:252px;overflow:hidden;background:#fff;border:1px solid #dbe3e7;border-top:3px solid #0f766e;border-radius:8px;box-shadow:0 3px 12px rgba(31,41,55,.07) }
+        .org-dept-header { display:flex;align-items:center;gap:10px;padding:12px;background:#f2f8f6;border-bottom:1px solid #e5eeeb }
+        .org-dept-icon { display:flex;align-items:center;justify-content:center;width:34px;height:34px;flex:0 0 34px;border-radius:7px;background:#d9eee8;color:#0f766e;font-size:19px }
+        .org-dept-heading { min-width:0;flex:1 }
+        .org-dept-name { margin:0;font-size:14px;line-height:1.35;overflow-wrap:anywhere }
+        .org-dept-open { padding:0;border:0;background:transparent;color:#173b39;font-family:inherit;font-size:14px;font-weight:700;line-height:1.35;text-align:left;cursor:pointer;overflow-wrap:anywhere }
+        .org-dept-open:hover { color:#0f766e;text-decoration:underline;text-underline-offset:3px }
+        .org-dept-code { display:block;margin-top:3px;color:#74827f;font-size:10px;line-height:1.2 }
+        .org-dept-count { display:flex;align-items:baseline;gap:2px;padding:4px 7px;border-radius:6px;background:#fff;color:#0f766e;font-size:15px;font-weight:700;white-space:nowrap }
+        .org-dept-count small { font-size:9px;font-weight:600 }
+        .org-dept-manager { display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid #edf1f0 }
+        .org-manager-label { flex-shrink:0;color:#75817f;font-size:10px }
+        .org-manager-name { color:#344442;font-size:12px;font-weight:700;overflow-wrap:anywhere }
+        .org-members { display:grid;gap:1px;max-height:190px;overflow-y:auto;padding:5px 8px }
+        .org-member { display:flex;align-items:center;gap:8px;min-width:0;padding:5px 3px;border-bottom:1px solid #f0f3f2 }
+        .org-member:last-child { border-bottom:0 }
+        .org-avatar { display:flex;align-items:center;justify-content:center;width:26px;height:26px;flex:0 0 26px;border-radius:50%;color:#fff;font-weight:700;font-size:11px }
+        .org-member-info { min-width:0;flex:1 }
+        .org-member-name { color:#374151;font-size:11px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap }
+        .org-member-role { display:flex;align-items:center;gap:5px;color:#7a8583;font-size:9px;overflow:hidden }
+        .org-role-badge { flex-shrink:0;color:#fff;padding:1px 5px;border-radius:4px;font-size:8px;font-weight:700 }
+        .org-concurrent { margin-top:1px;color:#b7791f;font-size:9px;overflow-wrap:anywhere }
+        .org-members-empty { padding:12px;color:#9aa5a3;font-size:10px;text-align:center }
+        .org-detail-dialog { width:min(520px,calc(100vw - 32px));max-height:min(80vh,720px);padding:0;border:1px solid #d5dfdc;border-radius:10px;box-shadow:0 20px 60px rgba(15,23,42,.22);color:#1f2937 }
+        .org-detail-dialog::backdrop { background:rgba(15,23,42,.42) }
+        .org-detail-header { display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:18px 20px;background:#f2f8f6;border-bottom:1px solid #e5eeeb }
+        .org-detail-eyebrow { margin:0 0 4px;color:#0f766e;font-size:10px;font-weight:700;text-transform:uppercase }
+        .org-detail-title { margin:0;font-size:18px;line-height:1.35;overflow-wrap:anywhere }
+        .org-detail-close { width:32px;height:32px;border:0;border-radius:6px;background:transparent;color:#64748b;font-size:20px;cursor:pointer }
+        .org-detail-close:hover { background:#e5eeeb;color:#1f2937 }
+        .org-detail-body { padding:16px 20px 20px;overflow:auto }
+        .org-detail-description { margin:0 0 14px;color:#596664;font-size:13px;line-height:1.6;white-space:pre-wrap }
+        .org-detail-manager { display:flex;align-items:center;gap:10px;padding:10px 12px;background:#f8faf9;border:1px solid #e5eeeb;border-radius:7px }
+        .org-detail-manager-label { color:#74827f;font-size:11px }
+        .org-detail-manager-name { color:#24423e;font-size:13px;font-weight:700 }
+        .org-detail-members-title { margin:18px 0 8px;font-size:12px;font-weight:700;color:#4b5c59 }
+        .org-detail-members { display:grid;gap:6px;margin:0;padding:0;list-style:none }
+        .org-detail-member { display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:9px 10px;border:1px solid #e8eeec;border-radius:6px }
+        .org-detail-member-name { color:#374151;font-size:12px;font-weight:700 }
+        .org-detail-member-position,.org-detail-member-manager { color:#788481;font-size:10px;text-align:right }
+        .org-detail-empty { margin:0;padding:12px;border-radius:6px;background:#f8faf9;color:#8a9693;font-size:11px;text-align:center }
+        @media print {
+          @page { size:landscape;margin:10mm }
+          body * { visibility:hidden !important }
+          .org-wrap,.org-wrap * { visibility:visible !important }
+          .org-wrap { position:absolute;inset:0;width:max-content;max-width:none;padding:0 }
+          .org-hero,.org-actions,.org-detail-dialog { display:none !important }
+          .org-chart { width:max-content;overflow:visible;padding:0 }
+          .org-tree,.org-tree-children { min-width:0 }
+        }
         @media(max-width:640px){
             .org-hero{flex-direction:column;gap:10px;align-items:flex-start;padding:16px}
-            .org-dept-header{padding:10px 12px;font-size:13px}
-            .org-members{padding:8px 10px 10px;gap:8px}
-            .org-member{min-width:calc(50% - 8px);padding:6px 10px}
-            .org-dept-node{margin-left:0 !important}
+          .org-actions{align-items:flex-start;flex-direction:column}
+          .org-action-buttons{width:100%}
+          .org-action-btn{flex:1;justify-content:center}
+          .org-wrap{padding:18px 10px}
+          .org-chart{padding:16px 4px 24px}
+          .org-tree-node{padding-left:8px;padding-right:8px}
+          .org-dept-card{width:224px}
         }
     </style>
     <div class="org-wrap">
@@ -139,8 +307,30 @@ router.get("/organization", requireLogin, async (req, res) => {
             <h1>🏢 組織図</h1>
             ${req.session.isAdmin ? '<a href="/admin/departments" style="padding:8px 18px;background:rgba(255,255,255,.2);color:#fff;border-radius:8px;text-decoration:none;font-weight:600;font-size:13px">部署管理</a>' : ""}
         </div>
+        <div class="org-actions">
+            <div class="org-summary" id="org-summary">部署・社員の構造を表示しています</div>
+            <div class="org-action-buttons">
+                <button type="button" class="org-action-btn" id="org-export-png"><i class="fa-solid fa-image" aria-hidden="true"></i> PNG</button>
+                <button type="button" class="org-action-btn" id="org-export-pdf"><i class="fa-solid fa-file-pdf" aria-hidden="true"></i> PDF</button>
+            </div>
+        </div>
         ${treeHtml}
     </div>`;
+
+  const dialogHtml = `
+    <dialog class="org-detail-dialog" id="org-detail-dialog" aria-labelledby="org-detail-title">
+        <header class="org-detail-header">
+            <div><p class="org-detail-eyebrow">Department</p><h2 class="org-detail-title" id="org-detail-title"></h2></div>
+            <button type="button" class="org-detail-close" id="org-detail-close" aria-label="閉じる">×</button>
+        </header>
+        <div class="org-detail-body">
+            <p class="org-detail-description" id="org-detail-description"></p>
+            <div class="org-detail-manager"><span class="org-detail-manager-label">部門長</span><strong class="org-detail-manager-name" id="org-detail-manager"></strong></div>
+            <h3 class="org-detail-members-title">所属メンバー</h3>
+            <ul class="org-detail-members" id="org-detail-members"></ul>
+        </div>
+    </dialog>
+    <script src="/organization-chart.js" defer><\/script>`;
 
   res.send(
     buildPageShell({
@@ -151,6 +341,7 @@ router.get("/organization", requireLogin, async (req, res) => {
       role: req.session.orgRole || (req.session.isAdmin ? "admin" : "employee"),
     }) +
       content +
+      dialogHtml +
       pageFooter(),
   );
 });
