@@ -7,7 +7,8 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "check:i18n": "node scripts/check-i18n.js"
   },
   "keywords": [],
   "author": "",

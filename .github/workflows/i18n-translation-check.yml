@@ -1,0 +1,133 @@
+name: i18n translation keys
+
+on:
+  push:
+  pull_request:
+  pull_request_target:
+
+permissions:
+  contents: read
+
+jobs:
+  check-translations:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check for new missing translation keys
+        id: i18n-check
+        continue-on-error: true
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            baseline_sha="$PR_BASE_SHA"
+          else
+            baseline_sha="$PUSH_BEFORE_SHA"
+            if [ -z "$baseline_sha" ] || [[ "$baseline_sha" =~ ^0+$ ]]; then
+              baseline_sha="$(git rev-parse HEAD^ 2>/dev/null || true)"
+            fi
+          fi
+
+          report_path="$RUNNER_TEMP/i18n-report.md"
+          : > "$report_path"
+          if [ -n "$baseline_sha" ]; then
+            git worktree add --detach "$RUNNER_TEMP/i18n-baseline" "$baseline_sha"
+            node scripts/check-i18n.js --baseline-dir "$RUNNER_TEMP/i18n-baseline/locales" > "$report_path"
+          else
+            node scripts/check-i18n.js > "$report_path"
+          fi
+
+      - name: Add report to workflow summary
+        if: always() && steps.i18n-check.outcome != ''
+        run: cat "$RUNNER_TEMP/i18n-report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail when new missing keys are found
+        if: steps.i18n-check.outcome == 'failure'
+        run: exit 1
+
+  comment-on-pull-request:
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out trusted base revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Check out PR locale JSON files
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr-source
+          sparse-checkout: locales
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build translation report
+        id: i18n-check
+        continue-on-error: true
+        run: >-
+          node scripts/check-i18n.js
+          --locales-dir pr-source/locales
+          --baseline-dir locales
+          > "$RUNNER_TEMP/i18n-report.md"
+
+      - name: Add report to workflow summary
+        if: always() && steps.i18n-check.outcome != ''
+        run: cat "$RUNNER_TEMP/i18n-report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create or update PR report comment
+        if: always() && steps.i18n-check.outcome != ''
+        uses: actions/github-script@v7
+        env:
+          REPORT_PATH: ${{ runner.temp }}/i18n-report.md
+        with:
+          script: |
+            const fs = require('node:fs');
+            const marker = '<!-- i18n-translation-check -->';
+            const report = fs.readFileSync(process.env.REPORT_PATH, 'utf8');
+            const body = `${marker}\n${report}\n\n_Updated automatically by the i18n translation check._`;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find((comment) => comment.body?.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number,
+                body,
+              });
+            }
