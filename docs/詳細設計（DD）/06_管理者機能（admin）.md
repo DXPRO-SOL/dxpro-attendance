@@ -158,3 +158,4 @@ POST /admin/api/chat/delete-room
 | パス                       | 説明                                                                  |
 | -------------------------- | --------------------------------------------------------------------- |
 | GET `/admin/api/employees` | 社員一覧 JSON（`_id / name / department / position`、スキルマップ用） |
+| GET `/organization/api`    | ログインユーザー向け組織図 JSON（部署ツリー、部門長、社員、`reportsTo`関係） |
