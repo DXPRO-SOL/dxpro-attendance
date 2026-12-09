@@ -3649,6 +3649,34 @@ router.get("/chat/stamps", requireLogin, async (req, res) => {
 (function() {
 function escH(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 
+// タイムアウト付きfetch＋JSON以外のレスポンス（502/504等のゲートウェイエラーページ等）も
+// わかりやすいエラーメッセージに変換するラッパー
+async function fetchJson(url, opts, timeoutMs) {
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, timeoutMs || 20000) : null;
+  var r;
+  try {
+    r = await fetch(url, Object.assign({}, opts || {}, ctrl ? { signal: ctrl.signal } : {}));
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('サーバーの応答がありません（タイムアウト）。しばらくしてから再度お試しください');
+    throw new Error('通信に失敗しました: ' + (e && e.message ? e.message : e));
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  var text = await r.text();
+  var j;
+  try {
+    j = text ? JSON.parse(text) : {};
+  } catch (e) {
+    throw new Error('サーバーエラー（status ' + r.status + '）: 予期しない応答を受信しました');
+  }
+  if (!r.ok && !j.ok) {
+    throw new Error(j.error || ('サーバーエラー（status ' + r.status + '）'));
+  }
+  return j;
+}
+
+
 function onFilesChange(files) {
   var preview = document.getElementById('smp-preview');
   var label = document.getElementById('smp-file-label');
@@ -3722,11 +3750,11 @@ document.getElementById('smp-form').addEventListener('submit', async function(e)
     fd.append('category', (ci.value.trim()) || 'その他');
     fd.append('scope', si ? si.value : 'team');
     try {
-      var r = await fetch('/api/chat/stamps', { method: 'POST', body: fd });
-      var j = await r.json();
+      var j = await fetchJson('/api/chat/stamps', { method: 'POST', body: fd }, 30000);
       if (!j.ok) throw new Error(j.error || '登録に失敗しました');
       okCount++;
     } catch(err) {
+      console.error('[stamp upload]', file.name, err);
       errMsgs.push(file.name + ': ' + err.message);
     }
   }
@@ -3734,11 +3762,11 @@ document.getElementById('smp-form').addEventListener('submit', async function(e)
   onFilesChange(null);
   var suc = document.getElementById('smp-success');
   suc.textContent = errMsgs.length
-    ? '✅ ' + okCount + '件登録しました（' + errMsgs.length + '件失敗）'
+    ? (okCount ? '✅ ' + okCount + '件登録しました（' + errMsgs.length + '件失敗）' : '❌ 登録に失敗しました')
     : '✅ ' + okCount + '件のスタンプを登録しました！';
   suc.style.display = 'block';
-  setTimeout(function(){ suc.style.display = 'none'; }, 3500);
-  if (errMsgs.length) alert('一部のスタンプ登録に失敗しました:\n' + errMsgs.join('\n'));
+  setTimeout(function(){ suc.style.display = 'none'; }, 5000);
+  if (errMsgs.length) alert('スタンプ登録でエラーが発生しました:\n' + errMsgs.join('\n'));
   await loadStamps();
   btn.disabled = false; btn.textContent = '登録する';
 });
@@ -3747,9 +3775,8 @@ document.getElementById('smp-form').addEventListener('submit', async function(e)
 async function loadStamps() {
   var grid = document.getElementById('smp-grid');
   try {
-    var r = await fetch('/api/chat/stamps');
-    var j = await r.json();
-    if (!j.ok) throw new Error(j.error);
+    var j = await fetchJson('/api/chat/stamps', {}, 15000);
+    if (!j.ok) throw new Error(j.error || '読み込みに失敗しました');
     document.getElementById('smp-count').textContent = j.stamps.length;
     if (!j.stamps.length) {
       grid.innerHTML = '<div class="smp-empty">まだスタンプが登録されていません。<br>上のフォームから登録してみましょう！</div>';
@@ -3768,27 +3795,29 @@ async function loadStamps() {
       btn.addEventListener('click', function() { deleteStamp(btn.dataset.id); });
     });
   } catch(e) {
-    grid.innerHTML = '<div class="smp-empty">読み込みに失敗しました</div>';
+    console.error('[loadStamps]', e);
+    grid.innerHTML = '<div class="smp-empty">読み込みに失敗しました<br><small style="color:#a8a29e">' + escH(e.message || '') + '</small><br><button type="button" class="smp-submit-btn" style="margin-top:10px;padding:6px 18px;font-size:.82rem" onclick="loadStamps()">再読み込み</button></div>';
   }
 }
 
 async function deleteStamp(id) {
   if (!confirm('このスタンプを削除しますか？')) return;
   try {
-    var r = await fetch('/api/chat/stamps/' + id, { method: 'DELETE' });
-    var j = await r.json();
-    if (!j.ok) throw new Error(j.error);
+    var j = await fetchJson('/api/chat/stamps/' + id, { method: 'DELETE' }, 15000);
+    if (!j.ok) throw new Error(j.error || '削除に失敗しました');
     var el = document.getElementById('smp-item-' + id);
     if (el) {
       el.style.opacity = '0'; el.style.transform = 'scale(.85)'; el.style.transition = '.2s';
       setTimeout(function(){ el.remove(); loadStamps(); }, 200);
     }
   } catch(e) {
+    console.error('[deleteStamp]', e);
     alert('削除に失敗しました: ' + e.message);
   }
 }
 
 loadStamps();
+window.loadStamps = loadStamps;
 })();
 </script>
 `;
