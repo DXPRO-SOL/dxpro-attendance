@@ -444,7 +444,16 @@ const LeaveRequestSchema = new mongoose.Schema({
   leaveType: {
     type: String,
     required: true,
-    enum: ["有給", "病欠", "慶弔", "その他", "午前休", "午後休", "早退", "時間休暇"],
+    enum: [
+      "有給",
+      "病欠",
+      "慶弔",
+      "その他",
+      "午前休",
+      "午後休",
+      "早退",
+      "時間休暇",
+    ],
   },
   halfDay: { type: String, enum: ["AM", "PM", null], default: null }, // 午前休・午後休フラグ
   earlyLeaveTime: { type: String, default: null }, // 早退時刻 "HH:MM"
@@ -1301,6 +1310,8 @@ const AuditLogSchema = new mongoose.Schema({
     enum: [
       "login",
       "login_failed",
+      "login_2fa_sent",
+      "login_2fa_failed",
       "logout",
       "create",
       "update",
@@ -1691,10 +1702,16 @@ const NokoriMemberSchema = new mongoose.Schema({
   company: { type: String, default: "" },
   department: { type: String, default: "" },
   phone: { type: String, default: "" },
-  status: { type: String, enum: ["active", "suspended", "pending"], default: "pending" },
+  status: {
+    type: String,
+    enum: ["active", "suspended", "pending"],
+    default: "pending",
+  },
   agreedToTermsAt: { type: Date },
   selectedPlanId: { type: mongoose.Schema.Types.ObjectId, ref: "NokoriPlan" },
-  selectedOptions: [{ type: mongoose.Schema.Types.ObjectId, ref: "NokoriOption" }],
+  selectedOptions: [
+    { type: mongoose.Schema.Types.ObjectId, ref: "NokoriOption" },
+  ],
   rememberToken: { type: String, default: "" },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
@@ -1709,7 +1726,10 @@ const NokoriPasswordResetSchema = new mongoose.Schema({
   usedAt: { type: Date },
   createdAt: { type: Date, default: Date.now },
 });
-const NokoriPasswordReset = mongoose.model("NokoriPasswordReset", NokoriPasswordResetSchema);
+const NokoriPasswordReset = mongoose.model(
+  "NokoriPasswordReset",
+  NokoriPasswordResetSchema,
+);
 
 // ── プラン ────────────────────────────────────────────────────
 const NokoriPlanSchema = new mongoose.Schema({
@@ -1741,12 +1761,22 @@ const NokoriOption = mongoose.model("NokoriOption", NokoriOptionSchema);
 
 // ── 加入申請 ──────────────────────────────────────────────────
 const NokoriApplicationSchema = new mongoose.Schema({
-  memberId: { type: mongoose.Schema.Types.ObjectId, ref: "NokoriMember", required: true },
+  memberId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "NokoriMember",
+    required: true,
+  },
   planId: { type: mongoose.Schema.Types.ObjectId, ref: "NokoriPlan" },
   optionIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "NokoriOption" }],
   status: {
     type: String,
-    enum: ["pending", "invoice_sent", "payment_confirmed", "approved", "rejected"],
+    enum: [
+      "pending",
+      "invoice_sent",
+      "payment_confirmed",
+      "approved",
+      "rejected",
+    ],
     default: "pending",
   },
   comment: { type: String, default: "" },
@@ -1755,16 +1785,19 @@ const NokoriApplicationSchema = new mongoose.Schema({
   processedBy: { type: String, default: "" },
   // 請求書関連
   invoiceNo: { type: String, default: "" },
-  invoiceAmount: { type: Number, default: 0 },   // 初回請求金額（円）
+  invoiceAmount: { type: Number, default: 0 }, // 初回請求金額（円）
   invoiceSentAt: { type: Date },
-  invoiceNote: { type: String, default: "" },     // 請求書備考
+  invoiceNote: { type: String, default: "" }, // 請求書備考
   // 入金確認
   paymentConfirmedAt: { type: Date },
   paymentConfirmedBy: { type: String, default: "" },
-  paymentNote: { type: String, default: "" },     // 入金メモ（振込日など）
+  paymentNote: { type: String, default: "" }, // 入金メモ（振込日など）
   createdAt: { type: Date, default: Date.now },
 });
-const NokoriApplication = mongoose.model("NokoriApplication", NokoriApplicationSchema);
+const NokoriApplication = mongoose.model(
+  "NokoriApplication",
+  NokoriApplicationSchema,
+);
 
 // ── 問い合わせ ────────────────────────────────────────────────
 const NokoriInquirySchema = new mongoose.Schema({
@@ -1773,7 +1806,11 @@ const NokoriInquirySchema = new mongoose.Schema({
   email: { type: String, required: true },
   phone: { type: String, default: "" },
   content: { type: String, required: true },
-  status: { type: String, enum: ["open", "in_progress", "closed"], default: "open" },
+  status: {
+    type: String,
+    enum: ["open", "in_progress", "closed"],
+    default: "open",
+  },
   reply: { type: String, default: "" },
   repliedAt: { type: Date },
   repliedBy: { type: String, default: "" },
@@ -1790,7 +1827,10 @@ const NokoriDocumentRequestSchema = new mongoose.Schema({
   sentAt: { type: Date },
   createdAt: { type: Date, default: Date.now },
 });
-const NokoriDocumentRequest = mongoose.model("NokoriDocumentRequest", NokoriDocumentRequestSchema);
+const NokoriDocumentRequest = mongoose.model(
+  "NokoriDocumentRequest",
+  NokoriDocumentRequestSchema,
+);
 
 // ── 見積 ──────────────────────────────────────────────────────
 const NokoriEstimateSchema = new mongoose.Schema({
@@ -1843,7 +1883,10 @@ const NokoriDemoAccountSchema = new mongoose.Schema({
   createdBy: { type: String, default: "" },
   createdAt: { type: Date, default: Date.now },
 });
-const NokoriDemoAccount = mongoose.model("NokoriDemoAccount", NokoriDemoAccountSchema);
+const NokoriDemoAccount = mongoose.model(
+  "NokoriDemoAccount",
+  NokoriDemoAccountSchema,
+);
 
 // ── 協力会社申請 ───────────────────────────────────────────────
 const NokoriPartnerApplicationSchema = new mongoose.Schema({
@@ -1853,10 +1896,17 @@ const NokoriPartnerApplicationSchema = new mongoose.Schema({
   phone: { type: String, default: "" },
   businessType: { type: String, default: "" },
   description: { type: String, default: "" },
-  status: { type: String, enum: ["pending", "approved", "rejected"], default: "pending" },
+  status: {
+    type: String,
+    enum: ["pending", "approved", "rejected"],
+    default: "pending",
+  },
   createdAt: { type: Date, default: Date.now },
 });
-const NokoriPartnerApplication = mongoose.model("NokoriPartnerApplication", NokoriPartnerApplicationSchema);
+const NokoriPartnerApplication = mongoose.model(
+  "NokoriPartnerApplication",
+  NokoriPartnerApplicationSchema,
+);
 
 // ── コンテンツ管理 ─────────────────────────────────────────────
 const NokoriContentSchema = new mongoose.Schema({
@@ -1869,18 +1919,29 @@ const NokoriContent = mongoose.model("NokoriContent", NokoriContentSchema);
 
 // ── デモ申請 ──────────────────────────────────────────────────
 const NokoriDemoRequestSchema = new mongoose.Schema({
-  name:       { type: String, required: true },
-  company:    { type: String, default: "" },
-  email:      { type: String, required: true },
-  phone:      { type: String, default: "" },
-  purpose:    { type: String, default: "" },          // 利用目的
-  employees:  { type: Number, default: 0 },           // 従業員数
-  status:     { type: String, enum: ["pending", "approved", "rejected"], default: "pending" },
-  demoAccountId: { type: mongoose.Schema.Types.ObjectId, ref: "NokoriDemoAccount", default: null },
-  adminNote:  { type: String, default: "" },
-  createdAt:  { type: Date, default: Date.now },
+  name: { type: String, required: true },
+  company: { type: String, default: "" },
+  email: { type: String, required: true },
+  phone: { type: String, default: "" },
+  purpose: { type: String, default: "" }, // 利用目的
+  employees: { type: Number, default: 0 }, // 従業員数
+  status: {
+    type: String,
+    enum: ["pending", "approved", "rejected"],
+    default: "pending",
+  },
+  demoAccountId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "NokoriDemoAccount",
+    default: null,
+  },
+  adminNote: { type: String, default: "" },
+  createdAt: { type: Date, default: Date.now },
 });
-const NokoriDemoRequest = mongoose.model("NokoriDemoRequest", NokoriDemoRequestSchema);
+const NokoriDemoRequest = mongoose.model(
+  "NokoriDemoRequest",
+  NokoriDemoRequestSchema,
+);
 
 // ─── エクスポート（NOKORI販売サイト分） ─────────────────────────
 const _nokoriModels = {
@@ -1917,21 +1978,22 @@ function _makeModelProxy(name, realModel) {
   return new Proxy(realModel, {
     get(target, prop) {
       // Promise として扱われないよう then は常に undefined
-      if (prop === "then" || prop === "catch" || prop === "finally") return undefined;
+      if (prop === "then" || prop === "catch" || prop === "finally")
+        return undefined;
       // NOKORI系モデルは常にメインDB
       if (NOKORI_MODEL_NAMES.has(name)) {
         const v = target[prop];
         return typeof v === "function" ? v.bind(target) : v;
       }
       const ctx = getContextModels();
-      const model = (ctx && ctx[name]) ? ctx[name] : target;
+      const model = ctx && ctx[name] ? ctx[name] : target;
       const v = model[prop];
       return typeof v === "function" ? v.bind(model) : v;
     },
     construct(target, args) {
       if (NOKORI_MODEL_NAMES.has(name)) return new target(...args);
       const ctx = getContextModels();
-      const Model = (ctx && ctx[name]) ? ctx[name] : target;
+      const Model = ctx && ctx[name] ? ctx[name] : target;
       return new Model(...args);
     },
   });

@@ -42,6 +42,8 @@ router.get("/admin/audit-log", requireLogin, isAdmin, async (req, res) => {
     const ACTION_LABELS = {
       login: t("audit_log.action_login", lang),
       login_failed: t("audit_log.action_login_failed", lang),
+      login_2fa_sent: t("audit_log.action_login_2fa_sent", lang),
+      login_2fa_failed: t("audit_log.action_login_2fa_failed", lang),
       logout: t("audit_log.action_logout", lang),
       create: t("audit_log.action_create", lang),
       update: t("audit_log.action_update", lang),
@@ -57,6 +59,8 @@ router.get("/admin/audit-log", requireLogin, isAdmin, async (req, res) => {
     const ACTION_COLORS = {
       login: "#16a34a",
       login_failed: "#dc2626",
+      login_2fa_sent: "#2563eb",
+      login_2fa_failed: "#dc2626",
       logout: "#6b7280",
       create: "#2563eb",
       update: "#d97706",
@@ -192,6 +196,10 @@ router.get("/admin/audit-log", requireLogin, isAdmin, async (req, res) => {
           </select>
         </div>
         <div class="fg">
+          <label>${t("audit_log.filter_target_model", lang)}</label>
+          <input type="text" name="targetModel" value="${escapeHtml(q.targetModel || "")}" placeholder="Employee" style="width:140px">
+        </div>
+        <div class="fg">
           <label>${t("audit_log.filter_result", lang)}</label>
           <select name="result">
             <option value="">${t("audit_log.filter_all", lang)}</option>
@@ -282,7 +290,13 @@ router.get("/admin/audit-log", requireLogin, isAdmin, async (req, res) => {
 </div>
 `;
 
-    renderPage(req, res, t("audit_log.title", lang), t("audit_log.title", lang), html);
+    renderPage(
+      req,
+      res,
+      t("audit_log.title", lang),
+      t("audit_log.title", lang),
+      html,
+    );
   } catch (err) {
     console.error("[AuditLog] 一覧取得エラー:", err);
     res.status(500).send("エラーが発生しました");
@@ -301,6 +315,7 @@ router.get(
       await writeAuditLog(req, {
         action: "export",
         category: "admin",
+        targetModel: "AuditLog",
         detail: "監査ログCSVエクスポート",
       });
 
@@ -395,6 +410,11 @@ function buildFilter(q) {
   if (q.username) filter.username = { $regex: q.username, $options: "i" };
   if (q.action) filter.action = q.action;
   if (q.category) filter.category = q.category;
+  if (q.targetModel)
+    filter.targetModel = {
+      $regex: q.targetModel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      $options: "i",
+    };
   if (q.result) filter.result = q.result;
   if (q.ip)
     filter.ipAddress = {
@@ -411,22 +431,36 @@ function buildFilter(q) {
 
 function buildQueryString(q) {
   const params = new URLSearchParams();
-  ["username", "action", "category", "result", "from", "to", "ip"].forEach(
-    (k) => {
-      if (q[k]) params.set(k, q[k]);
-    },
-  );
+  [
+    "username",
+    "action",
+    "category",
+    "targetModel",
+    "result",
+    "from",
+    "to",
+    "ip",
+  ].forEach((k) => {
+    if (q[k]) params.set(k, q[k]);
+  });
   const s = params.toString();
   return s ? "?" + s : "";
 }
 
 function buildPaginationQuery(q, page) {
   const params = new URLSearchParams();
-  ["username", "action", "category", "result", "from", "to", "ip"].forEach(
-    (k) => {
-      if (q[k]) params.set(k, q[k]);
-    },
-  );
+  [
+    "username",
+    "action",
+    "category",
+    "targetModel",
+    "result",
+    "from",
+    "to",
+    "ip",
+  ].forEach((k) => {
+    if (q[k]) params.set(k, q[k]);
+  });
   params.set("page", String(page));
   return params.toString();
 }
