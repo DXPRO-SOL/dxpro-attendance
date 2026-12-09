@@ -3647,6 +3647,7 @@ router.get("/chat/stamps", requireLogin, async (req, res) => {
 
 <script>
 (function() {
+try {
 function escH(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 
 // タイムアウト付きfetch＋JSON以外のレスポンス（502/504等のゲートウェイエラーページ等）も
@@ -3703,30 +3704,36 @@ function onFilesChange(files) {
 var fileArea = document.getElementById('smp-file-area');
 var fileInput = document.getElementById('smp-file');
 
-fileArea.addEventListener('click', function(e) {
-  if (e.target !== fileInput) fileInput.click();
-});
-fileArea.addEventListener('dragover', function(e) {
-  e.preventDefault();
-  fileArea.classList.add('drag-over');
-});
-fileArea.addEventListener('dragleave', function() {
-  fileArea.classList.remove('drag-over');
-});
-fileArea.addEventListener('drop', function(e) {
-  e.preventDefault();
-  fileArea.classList.remove('drag-over');
-  var files = e.dataTransfer && e.dataTransfer.files;
-  if (files && files.length) {
-    try { fileInput.files = files; } catch(_) {}
-    onFilesChange(fileInput.files.length ? fileInput.files : files);
-  }
-});
-fileInput.addEventListener('change', function() {
-  onFilesChange(fileInput.files);
-});
+if (fileArea && fileInput) {
+  fileArea.addEventListener('click', function(e) {
+    if (e.target !== fileInput) fileInput.click();
+  });
+  fileArea.addEventListener('dragover', function(e) {
+    e.preventDefault();
+    fileArea.classList.add('drag-over');
+  });
+  fileArea.addEventListener('dragleave', function() {
+    fileArea.classList.remove('drag-over');
+  });
+  fileArea.addEventListener('drop', function(e) {
+    e.preventDefault();
+    fileArea.classList.remove('drag-over');
+    var files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length) {
+      try { fileInput.files = files; } catch(_) {}
+      onFilesChange(fileInput.files.length ? fileInput.files : files);
+    }
+  });
+  fileInput.addEventListener('change', function() {
+    onFilesChange(fileInput.files);
+  });
+} else {
+  console.error('[スタンプ管理] ファイル選択エリアの要素が見つかりません', { fileArea: !!fileArea, fileInput: !!fileInput });
+}
 
-document.getElementById('smp-form').addEventListener('submit', async function(e) {
+var smpForm = document.getElementById('smp-form');
+if (smpForm) {
+  smpForm.addEventListener('submit', async function(e) {
   e.preventDefault();
   var fi = fileInput;
   var ni = document.getElementById('smp-name');
@@ -3769,7 +3776,11 @@ document.getElementById('smp-form').addEventListener('submit', async function(e)
   if (errMsgs.length) alert('スタンプ登録でエラーが発生しました:\n' + errMsgs.join('\n'));
   await loadStamps();
   btn.disabled = false; btn.textContent = '登録する';
-});
+  });
+} else {
+  console.error('[スタンプ管理] フォーム要素 #smp-form が見つかりません');
+}
+
 
 
 async function loadStamps() {
@@ -3818,6 +3829,17 @@ async function deleteStamp(id) {
 
 loadStamps();
 window.loadStamps = loadStamps;
+} catch (initErr) {
+  // 初期化処理のどこかで想定外のエラーが起きても、原因を画面に表示し、
+  // 「読み込み中...」のまま無反応になるのを防ぐ
+  console.error('[スタンプ管理] 初期化エラー', initErr);
+  var gridEl = document.getElementById('smp-grid');
+  if (gridEl) {
+    gridEl.innerHTML = '<div class="smp-empty">ページの初期化に失敗しました<br><small style="color:#a8a29e">' +
+      String((initErr && initErr.message) || initErr).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') +
+      '</small><br><button type="button" class="smp-submit-btn" style="margin-top:10px;padding:6px 18px;font-size:.82rem" onclick="location.reload()">ページを再読み込み</button></div>';
+  }
+}
 })();
 </script>
 `;
