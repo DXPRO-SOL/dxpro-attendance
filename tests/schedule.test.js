@@ -258,7 +258,7 @@ test("buildCancelMail: タイトルに打ち消し線スタイルが適用され
     cancellerName: "佐藤次郎",
     schedule: DUMMY_SCHEDULE,
   });
-  assert.ok(html.includes("text-decoration:line-through"));
+  assert.ok(html.includes("text-decoration:line-sthrough"));
   assert.ok(html.includes("（キャンセル）"));
 });
 
