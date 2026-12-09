@@ -3565,9 +3565,9 @@ router.get("/chat/stamps", requireLogin, async (req, res) => {
 .smp-form-row label{display:block;font-size:.84rem;font-weight:600;color:#44403c;margin-bottom:5px}
 .smp-form-row input[type=text]{width:100%;padding:9px 12px;border:1.5px solid #e7e5e0;border-radius:8px;font-size:.9rem;box-sizing:border-box;transition:.15s}
 .smp-form-row input[type=text]:focus{border-color:#6366f1;outline:none;box-shadow:0 0 0 3px rgba(99,102,241,.12)}
-.smp-file-area{border:2px dashed #d6d3d1;border-radius:10px;padding:20px;text-align:center;cursor:pointer;transition:.15s;background:#fafaf9;margin-bottom:8px}
+.smp-file-area{border:2px dashed #d6d3d1;border-radius:10px;padding:20px;text-align:center;cursor:pointer;transition:.15s;background:#fafaf9;margin-bottom:8px;position:relative}
 .smp-file-area:hover,.smp-file-area.drag-over{border-color:#6366f1;background:#f0f0ff}
-.smp-file-area input{display:none}
+.smp-file-area input{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .smp-file-label{font-size:.88rem;color:#78716c}
 .smp-preview{margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
 .smp-preview img{max-width:90px;max-height:90px;border-radius:10px;border:2px solid #6366f1;object-fit:contain}
