@@ -3773,7 +3773,7 @@ if (smpForm) {
     : '✅ ' + okCount + '件のスタンプを登録しました！';
   suc.style.display = 'block';
   setTimeout(function(){ suc.style.display = 'none'; }, 5000);
-  if (errMsgs.length) alert('スタンプ登録でエラーが発生しました:\n' + errMsgs.join('\n'));
+  if (errMsgs.length) alert('スタンプ登録でエラーが発生しました:\\n' + errMsgs.join('\\n'));
   await loadStamps();
   btn.disabled = false; btn.textContent = '登録する';
   });
