@@ -24,7 +24,7 @@ const { sendEmailToUser } = require("../lib/emailHelper");
 const { t } = require("../lib/i18n");
 
 router.get("/admin", requireLogin, isAdmin, async (req, res) => {
-  const lang = (req.session && req.session.lang) ? req.session.lang : "ja";
+  const lang = req.session && req.session.lang ? req.session.lang : "ja";
   const username =
     req.session.user?.username || req.session.username || "管理者";
   const html = `
@@ -140,6 +140,11 @@ router.get("/admin", requireLogin, isAdmin, async (req, res) => {
                         <div class="admin-desc">ログイン履歴・データ変更・承認操作・削除履歴を記録・検索・CSV出力できます。</div>
                     </a>
 
+                    <a class="admin-card" href="/admin/openai-usage">
+                      <div class="admin-head"><div class="admin-icon">🤖</div><div class="admin-title">OpenAI利用状況</div></div>
+                      <div class="admin-desc">AIの利用回数・トークン・概算費用、上限設定、利用急増アラートを確認します。</div>
+                    </a>
+
                     <a class="admin-card" href="/admin/chat-management" style="border:1.5px solid #fecaca;background:linear-gradient(180deg,#fff5f5,#fff);">
                         <div class="admin-head"><div class="admin-icon" style="background:linear-gradient(90deg,#fee2e2,#fef2f2);color:#ef4444">🗑</div><div class="admin-title">チャット管理</div></div>
                         <div class="admin-desc">従業員・グループのチャット履歴を削除します。</div>
@@ -154,7 +159,13 @@ router.get("/admin", requireLogin, isAdmin, async (req, res) => {
         </div>
         `;
 
-  renderPage(req, res, t("admin_page.title", lang), t("admin_page.title", lang), html);
+  renderPage(
+    req,
+    res,
+    t("admin_page.title", lang),
+    t("admin_page.title", lang),
+    html,
+  );
 });
 
 // 従業員登録 → 統合ページにリダイレクト
@@ -940,7 +951,7 @@ router.get(
   isAdmin,
   async (req, res) => {
     try {
-      const lang = (req.session && req.session.lang) ? req.session.lang : "ja";
+      const lang = req.session && req.session.lang ? req.session.lang : "ja";
       const requests = await ApprovalRequest.find({
         status: { $in: ["pending", "returned"] },
       })
@@ -1136,7 +1147,13 @@ router.get(
         });
         </script>
         `;
-      renderPage(req, res, t("admin_page.approval_requests", lang), t("admin_page.approval_requests", lang), html);
+      renderPage(
+        req,
+        res,
+        t("admin_page.approval_requests", lang),
+        t("admin_page.approval_requests", lang),
+        html,
+      );
     } catch (error) {
       console.error(error);
       res.status(500).send("承認リクエスト一覧取得中にエラーが発生しました");
@@ -1684,8 +1701,11 @@ router.get(
 // ユーザー権限管理
 router.get("/admin/users", requireLogin, isAdmin, async (req, res) => {
   try {
-    const lang = (req.session && req.session.lang) ? req.session.lang : "ja";
-    const users = await User.find({}, "username isAdmin role readOnlyAdmin createdAt").lean();
+    const lang = req.session && req.session.lang ? req.session.lang : "ja";
+    const users = await User.find(
+      {},
+      "username isAdmin role readOnlyAdmin createdAt",
+    ).lean();
 
     const ROLE_OPTS = [
       { val: "admin", label: "👑 管理者" },
@@ -1882,7 +1902,13 @@ router.get("/admin/users", requireLogin, isAdmin, async (req, res) => {
             </div>
         </div>
         `;
-    renderPage(req, res, t("admin_page.user_permissions", lang), t("admin_page.user_permissions", lang), html);
+    renderPage(
+      req,
+      res,
+      t("admin_page.user_permissions", lang),
+      t("admin_page.user_permissions", lang),
+      html,
+    );
   } catch (err) {
     console.error(err);
     res.status(500).send("エラーが発生しました");
@@ -1991,7 +2017,7 @@ router.get(
   requireLogin,
   isAdmin,
   async (req, res) => {
-    const lang = (req.session && req.session.lang) ? req.session.lang : "ja";
+    const lang = req.session && req.session.lang ? req.session.lang : "ja";
     const { User: UserModel, ChatMessage, ChatRoom } = require("../models");
     const users = await UserModel.find({}, "_id username name").lean();
     // 各ユーザーのメッセージ件数
@@ -2108,7 +2134,13 @@ async function delRoom(roomId, name) {
     else alert('エラー: ' + (data.error || '不明'));
 }
 </script>`;
-    renderPage(req, res, t("admin_page.chat_management", lang), t("admin_page.chat_management", lang), html);
+    renderPage(
+      req,
+      res,
+      t("admin_page.chat_management", lang),
+      t("admin_page.chat_management", lang),
+      html,
+    );
   },
 );
 

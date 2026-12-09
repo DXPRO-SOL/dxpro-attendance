@@ -22,6 +22,10 @@ const { escapeHtml, buildAttachmentsAfterEdit } = require("../lib/helpers");
 const { renderPage, renderErrorPage } = require("../lib/renderPage");
 const { createNotification } = require("./notifications");
 const { t } = require("../lib/i18n");
+const {
+  createOpenAIClient,
+  OpenAIUsageLimitError,
+} = require("../lib/openaiClient");
 
 // ─── 日報スタンプ定義（一覧・詳細・APIで共通使用）────────────────
 const STAMPS = [
@@ -507,7 +511,7 @@ router.get("/hr", requireLogin, async (req, res) => {
                             <div class="hrp-hero-stat-lbl">今月出勤</div>
                         </div>
                         <div class="hrp-hero-stat">
-                            <div class="hrp-hero-stat-val">${employee.employmentType === "契約社員" ? (myBalance?.contractHourlyUsed || 0) : myPaidLeave}</div>
+                            <div class="hrp-hero-stat-val">${employee.employmentType === "契約社員" ? myBalance?.contractHourlyUsed || 0 : myPaidLeave}</div>
                             <div class="hrp-hero-stat-lbl">${employee.employmentType === "契約社員" ? "時間休暇利用（h）" : "有給残（日）"}</div>
                         </div>
                         <div class="hrp-hero-stat">
@@ -620,7 +624,7 @@ router.get("/hr", requireLogin, async (req, res) => {
                     <div class="hrp-kpi">
                         <div class="hrp-kpi-icon" style="background:${employee.employmentType === "契約社員" ? "#ecfeff;color:#0891b2" : "#fffbeb;color:#d97706"}">${employee.employmentType === "契約社員" ? "🕒" : "✈️"}</div>
                         <div class="hrp-kpi-body">
-                            <div class="hrp-kpi-val">${employee.employmentType === "契約社員" ? (myBalance?.contractHourlyUsed || 0) : myPaidLeave}<span style="font-size:14px;font-weight:600;color:#8896a8">${employee.employmentType === "契約社員" ? "h" : "日"}</span></div>
+                            <div class="hrp-kpi-val">${employee.employmentType === "契約社員" ? myBalance?.contractHourlyUsed || 0 : myPaidLeave}<span style="font-size:14px;font-weight:600;color:#8896a8">${employee.employmentType === "契約社員" ? "h" : "日"}</span></div>
                             <div class="hrp-kpi-lbl">${employee.employmentType === "契約社員" ? "時間休暇 利用時間" : "有給休暇 残日数"}</div>
                         </div>
                     </div>
@@ -969,8 +973,12 @@ router.get("/hr/employees", requireLogin, isAdmin, async (req, res) => {
     });
 
     const teamSize = allEmployees.length;
-    const regularCount = allEmployees.filter((e) => e.employmentType !== "契約社員").length;
-    const contractCount = allEmployees.filter((e) => e.employmentType === "契約社員").length;
+    const regularCount = allEmployees.filter(
+      (e) => e.employmentType !== "契約社員",
+    ).length;
+    const contractCount = allEmployees.filter(
+      (e) => e.employmentType === "契約社員",
+    ).length;
 
     renderPage(
       req,
@@ -1176,7 +1184,8 @@ router.get("/hr/employees", requireLogin, isAdmin, async (req, res) => {
                             <tbody>
                                 ${allEmployees
                                   .map((e) => {
-                                    const isContract = e.employmentType === "契約社員";
+                                    const isContract =
+                                      e.employmentType === "契約社員";
                                     const bal = balMap[e._id.toString()];
                                     const leavePill = isContract
                                       ? `<span class="hrp-leave-pill" style="color:#0891b2;background:#ecfeff">🕒 利用 ${bal?.contractHourlyUsed || 0}h</span>`
@@ -1597,7 +1606,15 @@ router.get("/hr/edit/:id", requireLogin, async (req, res) => {
 router.post("/hr/edit/:id", requireLogin, async (req, res) => {
   try {
     const id = req.params.id;
-    const { name, department, position, joinDate, email, paidLeave, employmentType } = req.body;
+    const {
+      name,
+      department,
+      position,
+      joinDate,
+      email,
+      paidLeave,
+      employmentType,
+    } = req.body;
 
     // Employee を更新（paidLeave はスキーマにないので除外）
     await Employee.findByIdAndUpdate(id, {
@@ -2359,7 +2376,9 @@ router.post(
     slip.earlyLeaveCount = Number(
       req.body.earlyLeaveCount ?? slip.earlyLeaveCount ?? 0,
     );
-    slip.overtimeHours = Number(req.body.overtimeHours ?? slip.overtimeHours ?? 0);
+    slip.overtimeHours = Number(
+      req.body.overtimeHours ?? slip.overtimeHours ?? 0,
+    );
     slip.nightHours = Number(req.body.nightHours ?? slip.nightHours ?? 0);
     slip.holidayHours = Number(req.body.holidayHours ?? slip.holidayHours ?? 0);
     slip.holidayNightHours = Number(
@@ -5279,6 +5298,9 @@ router.get("/hr/daily-report/api/stream", requireLogin, async (req, res) => {
     res.write("data: " + JSON.stringify(obj) + "\n\n");
   };
 
+  let fallbackReportCount = 0;
+  let fallbackEmployeeCount = 0;
+  let fallbackSummary = "";
   try {
     const reports = await DailyReport.find({
       reportDate: { $gte: from, $lte: to },
@@ -5291,6 +5313,28 @@ router.get("/hr/daily-report/api/stream", requireLogin, async (req, res) => {
 
     const count = reports.length;
     const empSet = new Set(reports.map((r) => r.userId?.toString()));
+    fallbackReportCount = count;
+    fallbackEmployeeCount = empSet.size;
+    fallbackSummary = [
+      `【${periodLabel} 日報サマリー（ルールベース）】`,
+      `対象: ${count}件 / ${empSet.size}名`,
+      "",
+      "■ 提出社員",
+      ...employees
+        .filter((employee) => empSet.has(employee.userId?.toString()))
+        .slice(0, 10)
+        .map(
+          (employee) => `・${employee.name}（${employee.department || ""}）`,
+        ),
+      "",
+      "■ 最新日報（抜粋）",
+      ...reports
+        .slice(0, 5)
+        .map(
+          (report) =>
+            `・${report._emp.name || "不明"}: ${(report.content || "").slice(0, 80)}`,
+        ),
+    ].join("\n");
     send({ meta: `${count}件の日報を分析中 · ${empSet.size}名` });
 
     // コンテキスト文字列（チャット用）
@@ -5336,10 +5380,11 @@ router.get("/hr/daily-report/api/stream", requireLogin, async (req, res) => {
       return res.end();
     }
 
-    const { default: OpenAI } = require("openai");
-    const ai = new OpenAI({
+    const ai = createOpenAIClient({
       apiKey: process.env.OPENAI_API_KEY,
       baseURL: process.env.OPENAI_BASE_URL || "https://api.openai.com/v1",
+      userId: req.session.userId,
+      feature: "daily_report_analysis",
       defaultHeaders: process.env.OPENAI_BASE_URL
         ? {
             "HTTP-Referer": "https://dxpro-sol.com",
@@ -5389,7 +5434,13 @@ router.get("/hr/daily-report/api/stream", requireLogin, async (req, res) => {
     res.end();
   } catch (e) {
     console.error("[Stream API]", e.message);
-    send({ text: "\n❌ エラー: " + e.message });
+    if (e instanceof OpenAIUsageLimitError) {
+      send({
+        text: `\nAI利用上限に達しました。\n${fallbackSummary || `対象日報: ${fallbackReportCount}件 / ${fallbackEmployeeCount}名。`}`,
+      });
+    } else {
+      send({ text: "\n❌ エラー: " + e.message });
+    }
     res.write("data: [DONE]\n\n");
     res.end();
   }
@@ -5418,11 +5469,12 @@ router.post("/hr/daily-report/api/chat", requireLogin, async (req, res) => {
     res.write("data: " + JSON.stringify(obj) + "\n\n");
   };
 
+  let ctx = reportContext;
+  let fallbackChatReply = "";
   try {
     const momentTz = require("moment-timezone");
 
     // コンテキストが空なら直近データを取得
-    let ctx = reportContext;
     if (!ctx) {
       const now = momentTz().tz("Asia/Tokyo");
       const from =
@@ -5445,19 +5497,28 @@ router.post("/hr/daily-report/api/chat", requireLogin, async (req, res) => {
         .slice(0, 10000);
     }
 
+    const question = messages[messages.length - 1]?.content || "";
+    const lines = ctx.split("\n").filter((line) => line.trim());
+    const nameMatches = [
+      ...new Set(
+        lines
+          .filter((line) => line.startsWith("【"))
+          .map((line) => line.match(/【(.+?) \//)?.[1])
+          .filter(Boolean),
+      ),
+    ];
+    fallbackChatReply = [
+      "AI利用上限に達したため、ルールベースで回答します。",
+      "",
+      `【質問】${question}`,
+      "",
+      "【利用可能なデータ】",
+      `日報提出者: ${nameMatches.slice(0, 10).join("、") || "データなし"}`,
+      `総データ数: ${lines.filter((line) => line.startsWith("【")).length} 件`,
+    ].join("\n");
+
     // APIキー未設定の場合はルールベースで回答
     if (!hasKey) {
-      const question = messages[messages.length - 1]?.content || "";
-      const lines = ctx.split("\n").filter((l) => l.trim());
-      const nameMatches = [
-        ...new Set(
-          lines
-            .filter((l) => l.startsWith("【"))
-            .map((l) => l.match(/【(.+?) \//)?.[1])
-            .filter(Boolean),
-        ),
-      ];
-
       const reply = [
         `⚠️ OPENAI_API_KEY が未設定のため、ルールベースで回答します。`,
         ``,
@@ -5479,10 +5540,11 @@ router.post("/hr/daily-report/api/chat", requireLogin, async (req, res) => {
       return res.end();
     }
 
-    const { default: OpenAI } = require("openai");
-    const ai = new OpenAI({
+    const ai = createOpenAIClient({
       apiKey: process.env.OPENAI_API_KEY,
       baseURL: process.env.OPENAI_BASE_URL || "https://api.openai.com/v1",
+      userId: req.session.userId,
+      feature: "daily_report_chat",
       defaultHeaders: process.env.OPENAI_BASE_URL
         ? {
             "HTTP-Referer": "https://dxpro-sol.com",
@@ -5513,7 +5575,15 @@ router.post("/hr/daily-report/api/chat", requireLogin, async (req, res) => {
     res.end();
   } catch (e) {
     console.error("[Chat API]", e.message);
-    send({ text: "❌ " + e.message });
+    if (e instanceof OpenAIUsageLimitError) {
+      send({
+        text:
+          fallbackChatReply ||
+          "AI利用上限に達しました。時間をおいて再度お試しください。",
+      });
+    } else {
+      send({ text: "❌ " + e.message });
+    }
     res.write("data: [DONE]\n\n");
     res.end();
   }
