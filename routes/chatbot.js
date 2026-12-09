@@ -31,6 +31,7 @@ const bcrypt = require("bcryptjs");
 const { computeSemiAnnualGrade } = require("../lib/helpers");
 const { calcPayroll, aggregateAttendance } = require("../lib/payrollEngine");
 const { createNotification } = require("./notifications");
+const { createOpenAIClient } = require("../lib/openaiClient");
 
 function jst() {
   return moment().tz("Asia/Tokyo");
@@ -3901,13 +3902,12 @@ async function executePendingAction(pa, userId, employee, now) {
 // OPENAI_API_KEY 未設定時・エラー時はルールベースにフォールバック
 // ══════════════════════════════════════════════════════════════════
 
-let _openaiChatClient = null;
-function getChatOpenAI() {
-  if (!_openaiChatClient) {
-    const { default: OpenAI } = require("openai");
-    _openaiChatClient = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-  }
-  return _openaiChatClient;
+function getChatOpenAI(userId) {
+  return createOpenAIClient({
+    apiKey: process.env.OPENAI_API_KEY,
+    userId,
+    feature: "chatbot",
+  });
 }
 
 function hasOpenAIKey() {
@@ -7140,7 +7140,7 @@ async function aiChatHandler(
   isAdmin = false,
 ) {
   const now = jst();
-  const ai = getChatOpenAI();
+  const ai = getChatOpenAI(userId);
 
   const adminToolLine = isAdmin
     ? `- get_leave_requests: 全社員の休暇申請一覧（管理者は全員分表示）\n` +

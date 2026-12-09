@@ -23,6 +23,10 @@ const {
 const { GridFSBucket } = require("mongodb");
 const { renderPage } = require("../lib/renderPage");
 const { t } = require("../lib/i18n");
+const {
+  createOpenAIClient,
+  OpenAIUsageLimitError,
+} = require("../lib/openaiClient");
 
 const UPLOAD_DIR = path.join(__dirname, "../uploads/chat");
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -82,7 +86,9 @@ function avatarInner(name, photo) {
     const safeName = String(name || "").replace(/"/g, "&quot;");
     return `<img src="${photo}" alt="${safeName}">`;
   }
-  return String(name || "?").charAt(0).toUpperCase();
+  return String(name || "?")
+    .charAt(0)
+    .toUpperCase();
 }
 
 function escHtml(s) {
@@ -1566,10 +1572,11 @@ router.post(
         });
       }
 
-      const { default: OpenAI } = require("openai");
-      const openai = new OpenAI({
+      const openai = createOpenAIClient({
         apiKey: directKey,
         baseURL: "https://api.openai.com/v1",
+        userId: req.session.userId,
+        feature: "call_transcription",
       });
 
       let transcriptText;
@@ -1579,6 +1586,7 @@ router.post(
           model: "whisper-1",
           language: "ja",
           response_format: "text",
+          estimatedDurationSeconds: att.duration,
         });
         transcriptText =
           typeof result === "string" ? result : result.text || "";
@@ -1643,10 +1651,14 @@ router.post(
         await rec.save();
       }
 
-      const { default: OpenAI } = require("openai");
       const baseURL = process.env.OPENAI_BASE_URL;
       const model = process.env.OPENAI_MODEL || "openai/gpt-4o-mini";
-      const openai = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) });
+      const openai = createOpenAIClient({
+        apiKey,
+        ...(baseURL ? { baseURL } : {}),
+        userId: req.session.userId,
+        feature: "meeting_summary",
+      });
 
       const prompt = `以下は会議の文字起こしです。日本語で次のJSON形式のみを返してください（説明文不要）。
 
@@ -1680,16 +1692,21 @@ ${transcript.slice(0, 6000)}`;
         const jsonStr = raw.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
         summaryData = JSON.parse(jsonStr);
       } catch (parseErr) {
-        // パース失敗時は生テキストを overview に格納
-        const resp = await openai.chat.completions
-          .create({
-            model,
-            messages: [{ role: "user", content: prompt }],
-            max_tokens: 1200,
-            temperature: 0.4,
-          })
-          .catch(() => null);
-        if (resp) summaryData.overview = resp.choices[0].message.content || "";
+        if (parseErr instanceof OpenAIUsageLimitError) {
+          summaryData.overview = `AI利用上限に達したため、文字起こしを要約せず保存しました。\n\n${transcript.slice(0, 1000)}`;
+        } else {
+          // パース失敗時は生テキストを overview に格納
+          const resp = await openai.chat.completions
+            .create({
+              model,
+              messages: [{ role: "user", content: prompt }],
+              max_tokens: 1200,
+              temperature: 0.4,
+            })
+            .catch(() => null);
+          if (resp)
+            summaryData.overview = resp.choices[0].message.content || "";
+        }
       }
 
       rec.summary = summaryData;
