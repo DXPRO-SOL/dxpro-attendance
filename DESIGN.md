@@ -868,7 +868,7 @@ async function createNotification({
 | `reaction` | 日報またはコメントにスタンプが押された | 😀 |
 | `goal_approval` | 目標の承認依頼・承認・差し戻し | 📋 |
 | `goal_deadline` | 目標の期日が3日以内に迫っている（スケジューラー） | 🎯 |
-| `attendance_missing` | 前日の勤怠が未入力（スケジューラー） | ⏰ |
+| `attendance_missing` | 当日の勤怠が未入力（スケジューラー） | ⏰ |
 | `attendance_approved` | 勤怠が承認された | ✅ |
 | `attendance_returned` | 勤怠が差し戻された | ↩ |
 | `leave_approved` | 休暇申請が承認された | ✅ |
@@ -894,7 +894,7 @@ async function createNotification({
 | 関数 | cron 式 | タイムゾーン | トリガー条件 | 動作 |
 |------|---------|------------|------------|------|
 | `checkGoalDeadlines()` | `0 9 * * *` | Asia/Tokyo | 毎朝9時 | 期日が今日〜3日以内で未完了の目標を持つ社員に通知 |
-| `checkAttendanceMissing()` | `0 9 * * 1-5` | Asia/Tokyo | 平日（月〜金）毎朝9時 | 前営業日の勤怠が未入力の社員全員に通知 |
+| `checkAttendanceMissing()` | `0 9 * * 1-5` | Asia/Tokyo | 平日（月〜金）毎朝9時 | 当日の勤怠が未入力の社員全員に通知 |
 | `generateAiAdvice()` | `0 9 * * 1` | Asia/Tokyo | 毎週月曜朝9時 | 全ユーザーにランダムな AI アドバイスを通知 |
 
 ---
@@ -1069,7 +1069,7 @@ async function createNotification({
 | # | スケジュール | 受信者 | type | 条件 |
 |---|------------|--------|------|------|
 | 16 | 毎朝9時 | 目標を持つ本人 | goal_deadline | 期日が今日〜3日以内で未完了 |
-| 17 | 平日毎朝9時 | 勤怠未入力の社員 | attendance_missing | 前営業日の勤怠なし |
+| 17 | 平日毎朝9時 | 勤怠未入力の社員 | attendance_missing | 当日の勤怠なし |
 | 18 | 毎週月曜9時 | 全ユーザー | ai_advice | 無条件 |
 
 ---

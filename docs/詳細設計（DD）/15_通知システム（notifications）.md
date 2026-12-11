@@ -80,7 +80,7 @@ function localizeNotif(n, lang) → { ...n, title, body }
 | `mention`                  | メンション（@ユーザー名）された                         | 📣                                 |
 | `goal_approval`            | 目標の承認依頼・承認・差し戻し（goals.js / chatbot.js） | 📌 ※typeIcon未定義のためデフォルト |
 | `goal_deadline`            | 目標の期日が3日以内（スケジューラー）                   | 🎯                                 |
-| `attendance_missing`       | 前営業日の勤怠が未入力（スケジューラー）                | ⏰                                 |
+| `attendance_missing`       | 当日の勤怠が未入力（スケジューラー）                    | ⏰                                 |
 | `attendance_approved`      | 勤怠が承認された                                        | ✅                                 |
 | `attendance_returned`      | 勤怠が差し戻された                                      | ↩                                  |
 | `leave_approved`           | 休暇申請が承認された                                    | ✅                                 |
@@ -129,7 +129,7 @@ function localizeNotif(n, lang) → { ...n, title, body }
 | --- | -------------------------- | ------------- | ------------ | ---------------------------------------------- | --------------------------- | -------------------- |
 | 1   | `checkGoalDeadlines()`     | `0 9 * * *`   | Asia/Tokyo   | 期日が今日〜3日以内かつ未完了の目標あり        | 目標作成者                  | `goal_deadline`      |
 | 2   | `checkContractDeadlines()` | `0 9 * * *`   | Asia/Tokyo   | 終了日が30日/14日/7日/当日の有効契約           | 担当者 + 管理者全員         | `contract_deadline`  |
-| 3   | `checkAttendanceMissing()` | `0 9 * * 1-5` | Asia/Tokyo   | 前営業日の勤怠が未入力                         | 対象社員                    | `attendance_missing` |
+| 3   | `checkAttendanceMissing()` | `0 9 * * 1-5` | Asia/Tokyo   | 当日の勤怠が未入力                             | 対象社員                    | `attendance_missing` |
 | 4   | `generateAiAdvice()`       | `0 9 * * 1`   | Asia/Tokyo   | 全ユーザー（無条件）                           | 全ユーザー                  | `ai_advice`          |
 | 5   | `checkScheduleReminders()` | `* * * * *`   | Asia/Tokyo   | 開始4分30秒〜5分30秒後のスケジュール（未送信） | 作成者 + 参加者全員         | `schedule_reminder`  |
 | 6   | 日報週次AIサマリーメール   | `0 8 * * 1`   | Asia/Tokyo   | 毎週月曜8時                                    | admin/manager（メール送信） | -                    |

@@ -25,6 +25,11 @@ const {
 const { renderPage } = require("../lib/renderPage");
 const { t } = require("../lib/i18n");
 const { getPersonalizedLayout } = require("../services/uiOptimizer");
+const {
+  getAttendanceMissingForDate,
+  getTokyoDate,
+  getManagerEmployeeFilter,
+} = require("../lib/attendanceMissing");
 
 // 勤怠ステータス（日本語DB値 → i18nスラグ）マッピング
 const ATTENDANCE_STATUS_KEY = {
@@ -364,6 +369,115 @@ router.get("/dashboard", requireLogin, async (req, res) => {
 
     // AI操作学習・個人最適化レイアウト取得
     const aiLayout = await getPersonalizedLayout(user._id, lang);
+
+    const isDashboardAdmin = Boolean(
+      req.session.isAdmin || user.isAdmin || user.role === "admin",
+    );
+    const isDashboardManager =
+      employee?.orgRole === "manager" ||
+      user.role === "manager" ||
+      req.session.orgRole === "manager";
+    let attendanceMissingMarkup = "";
+    if (isDashboardAdmin || isDashboardManager) {
+      const missingDate = getTokyoDate(now.toDate());
+      const missingEmployees = await getAttendanceMissingForDate(
+        missingDate,
+        getManagerEmployeeFilter(isDashboardAdmin, employee),
+      );
+      const missingUserIds = missingEmployees
+        .map(({ employee: missingEmployee }) => missingEmployee.userId)
+        .filter(Boolean);
+      const leaveDateStart = new Date(`${missingDate}T00:00:00.000Z`);
+      const leaveDateEnd = new Date(
+        leaveDateStart.getTime() + 24 * 60 * 60 * 1000,
+      );
+      const leaveRequests = missingUserIds.length
+        ? await LeaveRequest.find({
+            userId: { $in: missingUserIds },
+            startDate: { $lt: leaveDateEnd },
+            endDate: { $gte: leaveDateStart },
+            status: { $in: ["pending", "approved", "rejected"] },
+          })
+            .select("userId leaveType status")
+            .sort({ createdAt: -1 })
+            .lean()
+        : [];
+      const leaveRequestsByUserId = new Map();
+      leaveRequests.forEach((request) => {
+        const userId = String(request.userId);
+        if (!leaveRequestsByUserId.has(userId)) {
+          leaveRequestsByUserId.set(userId, []);
+        }
+        leaveRequestsByUserId.get(userId).push(request);
+      });
+      const leaveTypeTranslationKeys = {
+        有給: "leave.type_paid",
+        病欠: "leave.type_sick",
+        慶弔: "leave.type_special_label",
+        その他: "leave.type_other",
+        午前休: "leave.type_am_label",
+        午後休: "leave.type_pm_label",
+        早退: "leave.early_title",
+        時間休暇: "leave.type_hourly",
+      };
+      const leaveStatusTranslationKeys = {
+        pending: "leave.status_pending",
+        approved: "leave.status_approved",
+        rejected: "leave.status_rejected",
+      };
+      const departments = new Map();
+      missingEmployees.forEach(({ employee: missingEmployee }) => {
+        const departmentName = missingEmployee.department || "-";
+        if (!departments.has(departmentName))
+          departments.set(departmentName, []);
+        departments.get(departmentName).push(missingEmployee);
+      });
+      const departmentRows = [...departments.entries()]
+        .map(
+          ([departmentName, members]) => `
+          <tr><th colspan="3" style="background:#f5f7f8;text-align:left">${escapeHtml(departmentName)} (${members.length})</th></tr>
+          ${members
+            .map((missingEmployee) => {
+              const requests =
+                leaveRequestsByUserId.get(String(missingEmployee.userId)) || [];
+              const leaveStatus = requests.length
+                ? requests
+                    .map((request) => {
+                      const typeKey =
+                        leaveTypeTranslationKeys[request.leaveType];
+                      const statusKey =
+                        leaveStatusTranslationKeys[request.status];
+                      const leaveType = typeKey
+                        ? t(typeKey, lang)
+                        : request.leaveType;
+                      const status = statusKey
+                        ? t(statusKey, lang)
+                        : request.status;
+                      return `${escapeHtml(leaveType)} (${escapeHtml(status)})`;
+                    })
+                    .join("<br>")
+                : escapeHtml(
+                    t("dashboard.attendance_missing_leave_none", lang),
+                  );
+              return `
+            <tr>
+              <td>${escapeHtml(missingEmployee.name || "")}</td>
+              <td>${escapeHtml(missingEmployee.employeeId || "")}</td>
+              <td>${leaveStatus}</td>
+            </tr>`;
+            })
+            .join("")}`,
+        )
+        .join("");
+      attendanceMissingMarkup = `
+        <section class="card" style="margin-bottom:20px;overflow:hidden">
+          <div class="card-head" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <h3><i class="fa-solid fa-clock" style="color:#b45309;margin-right:7px"></i>${t("dashboard.attendance_missing_title", lang)}</h3>
+            <span style="font-size:12px;color:var(--c-muted)">${t("dashboard.attendance_missing_date", lang)}: ${escapeHtml(missingDate)} / ${missingEmployees.length}${t("dashboard.attendance_missing_count", lang)}</span>
+          </div>
+          ${missingEmployees.length ? `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;min-width:480px"><thead><tr><th>${t("dashboard.attendance_missing_employee", lang)}</th><th>${t("dashboard.employee_id", lang)}</th><th>${t("dashboard.attendance_missing_leave_status", lang)}</th></tr></thead><tbody>${departmentRows}</tbody></table></div>` : `<div style="padding:16px;color:var(--c-muted)">${t("dashboard.attendance_missing_none", lang)}</div>`}
+        </section>`;
+    }
 
     renderPage(
       req,
@@ -1061,6 +1175,8 @@ router.get("/dashboard", requireLogin, async (req, res) => {
         </div>
         `
         }
+
+        ${attendanceMissingMarkup}
 
         <!-- ── KPI Row ── -->
         <div class="kpi-strip">
