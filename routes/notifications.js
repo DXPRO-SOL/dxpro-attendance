@@ -181,14 +181,31 @@ function localizeNotif(n, lang) {
           : t("notification.attendance_missing_body", lang);
       break;
     case "attendance_missing_manager":
-      title = t("notification.attendance_missing_manager_title", lang, {
-        name: meta.employeeName || "",
-        date: meta.date || "",
-      });
+    case "attendance_missing_admin":
+      title = t(
+        meta.missingType === "missing_checkout"
+          ? "notification.attendance_missing_admin_checkout_title"
+          : "notification.attendance_missing_admin_title",
+        lang,
+        {
+          name: meta.employeeName || "",
+          date: meta.date || "",
+        },
+      );
       body =
         meta.missingType === "missing_checkout"
           ? t("notification.attendance_missing_checkout_body", lang)
           : t("notification.attendance_missing_body", lang);
+      break;
+    case "attendance_missing_admin_summary":
+      title = t("notification.attendance_missing_admin_summary_title", lang, {
+        count: meta.employeeCount || 0,
+        date: meta.date || "",
+      });
+      body = t("notification.attendance_missing_admin_summary_body", lang, {
+        clockInCount: meta.clockInCount || 0,
+        clockOutCount: meta.clockOutCount || 0,
+      });
       break;
     case "ai_advice":
       title = t("notification.ai_advice_title", lang);

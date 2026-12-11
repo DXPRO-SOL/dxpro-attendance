@@ -5,21 +5,22 @@ const assert = require("node:assert/strict");
 
 const notifications = [];
 const emails = [];
-const employeeLookups = [];
 const scopedChecks = [];
 const scheduledJobs = [];
 let existingNotification = null;
+let missingEmployees = [];
 
 const missingEmployee = {
   _id: "employee-test-id",
   userId: "user-test-id",
   employeeId: "TEST001",
   name: "Test Employee",
-  reportsTo: "manager-employee-id",
 };
-const managerEmployee = {
-  _id: "manager-employee-id",
-  userId: "manager-test-user-id",
+const adminEmployee = {
+  _id: "admin-employee-id",
+  userId: "admin-user-id",
+  employeeId: "ADMIN001",
+  name: "Admin Employee",
 };
 
 function queryResult(value) {
@@ -41,12 +42,7 @@ require.cache[modelsPath] = {
       find: () => queryResult([{ _id: "admin-user-id" }]),
     },
     Employee: {
-      findOne(query) {
-        employeeLookups.push(query);
-        return queryResult(
-          query._id === managerEmployee._id ? managerEmployee : null,
-        );
-      },
+      findOne: () => queryResult(null),
     },
     Goal: {},
     Schedule: {},
@@ -88,9 +84,10 @@ require.cache[attendanceMissingPath] = {
   exports: {
     getAttendanceMissingForDate: async (date, filter) => {
       scopedChecks.push({ date, filter });
-      return [{ employee: missingEmployee, missingType: "missing_checkout" }];
+      return missingEmployees;
     },
-    getTokyoDate: () => "2026-12-02",
+    getPreviousBusinessDate: () => "2026-12-09",
+    getTokyoDate: () => "2026-12-10",
     buildMissingAttendanceEmail: (name, date, missingType) => ({
       subject: `${name}:${date}:${missingType}`,
       text: "Missing attendance",
@@ -128,30 +125,151 @@ const {
   startScheduler,
 } = require("../lib/notificationScheduler");
 
-test("attendance scheduler notifies the employee, managers, and sends the email", async () => {
+test("attendance scheduler notifies the employee and admins, not managers", async () => {
   notifications.length = 0;
   emails.length = 0;
-  employeeLookups.length = 0;
   scopedChecks.length = 0;
   existingNotification = null;
+  missingEmployees = [
+    { employee: missingEmployee, missingType: "missing_record" },
+  ];
 
   await checkAttendanceMissing();
 
-  assert.deepEqual(scopedChecks, [{ date: "2026-12-02", filter: undefined }]);
+  assert.deepEqual(scopedChecks, [{ date: "2026-12-10", filter: undefined }]);
   assert.deepEqual(
     notifications.map(({ userId, type }) => ({ userId, type })),
     [
       { userId: "user-test-id", type: "attendance_missing" },
-      { userId: "manager-test-user-id", type: "attendance_missing_manager" },
-      { userId: "admin-user-id", type: "attendance_missing_manager" },
+      { userId: "admin-user-id", type: "attendance_missing_admin_summary" },
     ],
   );
   assert.equal(emails.length, 1);
   assert.equal(emails[0].userId, "user-test-id");
   assert.equal(
     emails[0].message.subject,
-    "Test Employee:2026-12-02:missing_checkout",
+    "Test Employee:2026-12-10:missing_record",
   );
+});
+
+test("admin receives their own attendance notice only once", async () => {
+  notifications.length = 0;
+  emails.length = 0;
+  existingNotification = null;
+  missingEmployees = [
+    { employee: missingEmployee, missingType: "missing_record" },
+    { employee: adminEmployee, missingType: "missing_record" },
+  ];
+
+  await checkAttendanceMissing();
+
+  assert.deepEqual(
+    notifications.map(({ userId, type, meta }) => ({
+      userId,
+      type,
+      employeeId: meta.employeeId,
+    })),
+    [
+      {
+        userId: "user-test-id",
+        type: "attendance_missing",
+        employeeId: undefined,
+      },
+      {
+        userId: "admin-user-id",
+        type: "attendance_missing",
+        employeeId: undefined,
+      },
+      {
+        userId: "admin-user-id",
+        type: "attendance_missing_admin_summary",
+        employeeId: undefined,
+      },
+    ],
+  );
+  assert.equal(emails.length, 2);
+  missingEmployees = [
+    { employee: missingEmployee, missingType: "missing_record" },
+  ];
+});
+
+test("manual verification can be scoped to one employee without email", async () => {
+  notifications.length = 0;
+  emails.length = 0;
+  scopedChecks.length = 0;
+  existingNotification = null;
+  missingEmployees = [
+    { employee: adminEmployee, missingType: "missing_record" },
+  ];
+
+  await checkAttendanceMissing("2026-12-10", {
+    employeeUserId: "admin-user-id",
+    sendEmail: false,
+  });
+
+  assert.deepEqual(scopedChecks, [
+    { date: "2026-12-10", filter: { userId: "admin-user-id" } },
+  ]);
+  assert.deepEqual(
+    notifications.map(({ userId, type }) => ({ userId, type })),
+    [{ userId: "admin-user-id", type: "attendance_missing" }],
+  );
+  assert.equal(emails.length, 0);
+  missingEmployees = [
+    { employee: missingEmployee, missingType: "missing_record" },
+  ];
+});
+
+test("admin-only verification aggregates other employees and keeps self separate", async () => {
+  notifications.length = 0;
+  emails.length = 0;
+  existingNotification = null;
+  missingEmployees = [
+    { employee: missingEmployee, missingType: "missing_checkout" },
+    { employee: adminEmployee, missingType: "missing_record" },
+  ];
+
+  await checkAttendanceMissing("2026-12-09", {
+    adminUserId: "admin-user-id",
+    notifyEmployees: false,
+    sendEmail: false,
+  });
+
+  assert.deepEqual(
+    notifications.map(({ userId, type, title, body, meta }) => ({
+      userId,
+      type,
+      title,
+      body,
+      employeeCount: meta.employeeCount,
+      clockInCount: meta.clockInCount,
+      clockOutCount: meta.clockOutCount,
+    })),
+    [
+      {
+        userId: "admin-user-id",
+        type: "attendance_missing",
+        title: "⏰ 2026-12-09 の出勤打刻がありません",
+        body: "出勤打刻を入力してください",
+        employeeCount: undefined,
+        clockInCount: undefined,
+        clockOutCount: undefined,
+      },
+      {
+        userId: "admin-user-id",
+        type: "attendance_missing_admin_summary",
+        title: "⚠️ 他の従業員1名に打刻漏れがあります（2026-12-09）",
+        body: "出勤打刻漏れ: 0名 / 退勤打刻漏れ: 1名",
+        employeeCount: 1,
+        clockInCount: 0,
+        clockOutCount: 1,
+      },
+    ],
+  );
+  assert.equal(emails.length, 0);
+  missingEmployees = [
+    { employee: missingEmployee, missingType: "missing_record" },
+  ];
 });
 
 test("attendance scheduler skips an employee when the notification already exists", async () => {
@@ -166,8 +284,11 @@ test("attendance scheduler skips an employee when the notification already exist
   existingNotification = null;
 });
 
-test("attendance scheduler runs on weekdays at 9 in Tokyo time", () => {
+test("attendance scheduler checks prior-day checkout and today's attendance at 9", async () => {
   scheduledJobs.length = 0;
+  scopedChecks.length = 0;
+  notifications.length = 0;
+  emails.length = 0;
 
   startScheduler();
 
@@ -176,6 +297,11 @@ test("attendance scheduler runs on weekdays at 9 in Tokyo time", () => {
   );
   assert.ok(attendanceJob);
   assert.equal(attendanceJob.options.timezone, "Asia/Tokyo");
+  await attendanceJob.callback();
+  assert.deepEqual(
+    scopedChecks.map(({ date }) => date),
+    ["2026-12-09", "2026-12-10"],
+  );
   assert.equal(
     scheduledJobs.some((job) => job.expression === "*/1 * * * *"),
     false,

@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   getAttendanceMissingType,
+  getAttendanceMissingTypeForDate,
   getTokyoDateRange,
   getTokyoDate,
   getPreviousBusinessDate,
@@ -18,6 +19,46 @@ test("missing attendance classification detects absent records and missing check
   );
   assert.equal(
     getAttendanceMissingType({ checkIn: new Date(), checkOut: new Date() }),
+    null,
+  );
+});
+
+test("attendance checks only flag the expected missing punch for each date", () => {
+  const checkedInAttendance = { checkIn: new Date(), checkOut: null };
+  assert.equal(
+    getAttendanceMissingTypeForDate(
+      checkedInAttendance,
+      "2026-12-09",
+      "2026-12-09",
+      "2026-12-08",
+    ),
+    null,
+  );
+  assert.equal(
+    getAttendanceMissingTypeForDate(
+      checkedInAttendance,
+      "2026-12-08",
+      "2026-12-09",
+      "2026-12-08",
+    ),
+    "missing_checkout",
+  );
+  assert.equal(
+    getAttendanceMissingTypeForDate(
+      null,
+      "2026-12-09",
+      "2026-12-09",
+      "2026-12-08",
+    ),
+    "missing_record",
+  );
+  assert.equal(
+    getAttendanceMissingTypeForDate(
+      null,
+      "2026-12-08",
+      "2026-12-09",
+      "2026-12-08",
+    ),
     null,
   );
 });
@@ -79,6 +120,27 @@ test("attendance missing dashboard labels exist in all supported locales", () =>
   }
 });
 
+test("attendance missing notification messages exist in all supported locales", () => {
+  const { loadDict, SUPPORTED } = require("../lib/i18n");
+  const requiredKeys = [
+    "attendance_missing_title",
+    "attendance_missing_body",
+    "attendance_missing_checkout_title",
+    "attendance_missing_checkout_body",
+    "attendance_missing_admin_title",
+    "attendance_missing_admin_checkout_title",
+    "attendance_missing_admin_summary_title",
+    "attendance_missing_admin_summary_body",
+    "attendance_missing_manager_title",
+  ];
+  for (const lang of SUPPORTED) {
+    const notifications = loadDict(lang).notification;
+    for (const key of requiredKeys) {
+      assert.ok(notifications[key], `${lang}: notification.${key}`);
+    }
+  }
+});
+
 test("manager missing-attendance scope stays within direct reports and department", () => {
   const employee = { _id: "manager-id", departmentId: "department-id" };
   assert.deepEqual(getManagerEmployeeFilter(true, employee), {});
@@ -98,12 +160,12 @@ test("missing attendance email content varies by missing type", () => {
     ),
     {
       subject: "【NOKORI勤怠】退勤打刻漏れのお知らせ（2026-12-01）",
-      text: "テスト社員さん\n退勤打刻を確認してください。\n\nhttps://example.test/attendance-main",
+      text: "テスト社員さん\n退勤打刻を入力してください。\n\nhttps://example.test/attendance-main",
     },
   );
   assert.match(
     buildMissingAttendanceEmail("Test User", "2026-12-01", "missing_record")
       .text,
-    /出勤・退勤の打刻を入力してください/,
+    /出勤打刻を入力してください/,
   );
 });
