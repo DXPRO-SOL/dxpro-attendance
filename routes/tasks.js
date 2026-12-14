@@ -6,10 +6,14 @@ const express = require("express");
 const router = express.Router();
 const { buildPageShell, pageFooter } = require("../lib/renderPage");
 const {
+  User,
   UserTaskConfig,
   TaskDueDate,
   KanbanBoard,
   KanbanTask,
+  GithubLink,
+  ChatRoom,
+  ChatMessage,
 } = require("../models");
 const { requireLogin } = require("../middleware/auth");
 const { encrypt, decrypt } = require("../lib/integrations");
@@ -388,6 +392,13 @@ router.get("/tasks", requireLogin, async (req, res) => {
             <a href="/tasks/${tool.key}" class="tk-btn tk-btn--list ${listDisabled}" ${listClick}>
                 <i class="fa-solid fa-table-list"></i> ${t("tasks.btn_task_list", lang)}
             </a>
+            ${
+              tool.key === "github" && isConfigured
+                ? `<a href="/tasks/github-code" class="tk-btn tk-btn--config">
+                     <i class="fa-solid fa-code"></i> コード編集
+                   </a>`
+                : ""
+            }
         </div>
     </div>
 </div>`;
@@ -2400,7 +2411,9 @@ body { overflow: hidden; height: 100vh; }
 // ─────────────────────────────────────────────────────────────
 // GET /tasks/:tool - タスク一覧画面
 // ─────────────────────────────────────────────────────────────
-router.get("/tasks/:tool", requireLogin, async (req, res) => {
+router.get("/tasks/:tool", requireLogin, async (req, res, next) => {
+  // "/tasks/github-code" 等、後方で定義された専用ルートと衝突しないようバイパス
+  if (req.params.tool === "github-code") return next();
   const lang = req.lang || req.session?.lang || "ja";
   try {
     const tool = req.params.tool;
@@ -3265,9 +3278,57 @@ async function fetchGitHubTaskDetail(cfg, id) {
     };
   }
   const issue = await issueRes.json();
-  const comments = commentsRes.ok
-    ? await commentsRes.json().catch(() => [])
-    : [];
+  let comments = commentsRes.ok ? await commentsRes.json().catch(() => []) : [];
+  comments = comments.map((c) => ({
+    author: c.user ? c.user.login : "",
+    body: c.body || "",
+    createdAt: c.created_at ? c.created_at.slice(0, 10) : "",
+    kind: "comment",
+  }));
+  // PR の場合はレビュー・レビューコメント（指摘事項）も取得して時系列にマージ
+  if (issue.pull_request) {
+    const [reviewsRes, reviewCommentsRes] = await Promise.all([
+      fetch(
+        `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${id}/reviews?per_page=30`,
+        { headers },
+      ).catch(() => null),
+      fetch(
+        `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${id}/comments?per_page=50`,
+        { headers },
+      ).catch(() => null),
+    ]);
+    const reviews =
+      reviewsRes && reviewsRes.ok ? await reviewsRes.json().catch(() => []) : [];
+    const reviewComments =
+      reviewCommentsRes && reviewCommentsRes.ok
+        ? await reviewCommentsRes.json().catch(() => [])
+        : [];
+    const reviewStateLabel = {
+      APPROVED: "✅ 承認",
+      CHANGES_REQUESTED: "⚠️ 修正依頼",
+      COMMENTED: "💬 レビューコメント",
+      DISMISSED: "却下",
+    };
+    comments.push(
+      ...reviews
+        .filter((r) => r.body || r.state !== "COMMENTED")
+        .map((r) => ({
+          author: r.user ? r.user.login : "",
+          body: `**[${reviewStateLabel[r.state] || r.state}]**\n${r.body || ""}`,
+          createdAt: r.submitted_at ? r.submitted_at.slice(0, 10) : "",
+          kind: "review",
+        })),
+    );
+    comments.push(
+      ...reviewComments.map((c) => ({
+        author: c.user ? c.user.login : "",
+        body: `**📍 ${escapeHtml(c.path || "")}${c.line ? ":" + c.line : ""}**\n${c.body || ""}`,
+        createdAt: c.created_at ? c.created_at.slice(0, 10) : "",
+        kind: "review_comment",
+      })),
+    );
+    comments.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
+  }
   return {
     task: {
       no: `#${issue.number}`,
@@ -3276,6 +3337,8 @@ async function fetchGitHubTaskDetail(cfg, id) {
       type: issue.pull_request ? "PR" : "Issue",
       status: issue.state || "",
       priority: "",
+      owner,
+      repo,
       assignee:
         issue.assignees && issue.assignees.length
           ? issue.assignees.map((a) => a.login).join(", ")
@@ -3288,11 +3351,7 @@ async function fetchGitHubTaskDetail(cfg, id) {
           : "",
       labels: (issue.labels || []).map((l) => l.name),
       body: issue.body || "",
-      comments: comments.map((c) => ({
-        author: c.user ? c.user.login : "",
-        body: c.body || "",
-        createdAt: c.created_at ? c.created_at.slice(0, 10) : "",
-      })),
+      comments,
       links: [
         ...(issue.html_url
           ? [{ label: "GitHubリンク", url: issue.html_url }]
@@ -4556,6 +4615,24 @@ router.get("/tasks/:tool/:id", requireLogin, async (req, res) => {
                 .join("")
             : `<p style="color:#94a3b8;margin:0">${escapeHtml(t("tasks.detail_comments_none", lang))}</p>`
         }
+        ${
+          tool === "github"
+            ? `
+        <div class="tkd-gh-actions">
+          <button type="button" class="tkd-gh-btn tkd-gh-btn--chat" onclick="openGithubChat('${taskRawId}')">
+            <i class="fa-regular fa-comment-dots"></i> チャットで相談する
+          </button>
+          <a class="tkd-gh-btn tkd-gh-btn--code" href="/tasks/github-code">
+            <i class="fa-solid fa-code"></i> ソースコードを編集・コミット
+          </a>
+        </div>
+        <form id="tkdGhCommentForm" class="tkd-gh-comment-form" onsubmit="return submitGithubComment(event,'${taskRawId}')">
+          <textarea name="body" class="tkd-gh-comment-input" placeholder="GitHubにコメントを投稿（指摘事項への返信など）" rows="3"></textarea>
+          <button type="submit" class="tkd-gh-btn tkd-gh-btn--submit"><i class="fa-brands fa-github"></i> GitHubへ投稿</button>
+          <span id="tkdGhCommentResult" class="tkd-gh-comment-result"></span>
+        </form>`
+            : ""
+        }
       </div>
       <div class="tkd-section">
         <div class="tkd-section-title"><i class="fa-solid fa-paperclip"></i> ${escapeHtml(t("tasks.detail_links_title", lang))}</div>
@@ -4712,7 +4789,57 @@ router.get("/tasks/:tool/:id", requireLogin, async (req, res) => {
 .tkl-due-popup-clear:hover { background:#fecaca; }
 .tkl-due-popup-cancel { background:#f1f5f9; color:#374151; border:none; border-radius:8px; padding:8px 12px; font-size:13px; cursor:pointer; }
 .tkl-due-popup-cancel:hover { background:#e2e8f0; }
+.tkd-gh-actions { display:flex; gap:10px; margin-top:14px; flex-wrap:wrap; }
+.tkd-gh-btn { display:inline-flex; align-items:center; gap:6px; padding:8px 14px; border-radius:8px; font-size:13px; font-weight:600; text-decoration:none; border:none; cursor:pointer; }
+.tkd-gh-btn--chat { background:#ecfdf5; color:#059669; border:1px solid #a7f3d0; }
+.tkd-gh-btn--chat:hover { background:#d1fae5; }
+.tkd-gh-btn--code { background:#f1f5f9; color:#334155; border:1px solid #e2e8f0; }
+.tkd-gh-btn--code:hover { background:#e2e8f0; }
+.tkd-gh-btn--submit { background:#24292f; color:#fff; }
+.tkd-gh-btn--submit:hover { background:#1b1f23; }
+.tkd-gh-comment-form { margin-top:14px; display:flex; flex-direction:column; gap:8px; }
+.tkd-gh-comment-input { width:100%; box-sizing:border-box; padding:10px 12px; border:1px solid #e2e8f0; border-radius:8px; font-size:13px; resize:vertical; }
+.tkd-gh-comment-result { font-size:12px; margin-left:6px; }
 </style>
+<script>
+function openGithubChat(id) {
+  fetch('/tasks/github/' + encodeURIComponent(id) + '/chat-link', { method: 'POST' })
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (d.ok) { window.location.href = '/chat?room=' + d.roomId; }
+      else { alert('チャット連携に失敗しました: ' + (d.error || '')); }
+    })
+    .catch(function(e){ alert('通信エラー: ' + e.message); });
+}
+function submitGithubComment(ev, id) {
+  ev.preventDefault();
+  var form = ev.target;
+  var resEl = document.getElementById('tkdGhCommentResult');
+  var body = form.body.value.trim();
+  if (!body) return false;
+  resEl.style.color = '#64748b';
+  resEl.textContent = '送信中...';
+  fetch('/tasks/github/' + encodeURIComponent(id) + '/comment', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body: body })
+  }).then(function(r){ return r.json(); }).then(function(d){
+    if (d.ok) {
+      resEl.style.color = '#059669';
+      resEl.textContent = '✅ 投稿しました';
+      form.body.value = '';
+      setTimeout(function(){ window.location.reload(); }, 900);
+    } else {
+      resEl.style.color = '#dc2626';
+      resEl.textContent = '❌ ' + d.error;
+    }
+  }).catch(function(e){
+    resEl.style.color = '#dc2626';
+    resEl.textContent = '❌ ' + e.message;
+  });
+  return false;
+}
+</script>
 <script>
 var _tkdI18n = {
   aiShowExample: ${JSON.stringify(t("tasks.ai_show_example", lang))},
@@ -4901,3 +5028,1365 @@ router.post("/tasks/:tool/:id/duedate", requireLogin, async (req, res) => {
     res.status(500).json({ ok: false, error: "サーバーエラーが発生しました" });
   }
 });
+
+// ═════════════════════════════════════════════════════════════
+// GitHub ⇄ チャット 連携 ＋ ソースコード編集・コミット/プッシュ
+// ═════════════════════════════════════════════════════════════
+
+function ghOwnerRepoFromCfg(cfg) {
+  let owner = cfg.clientId || "";
+  let repo = cfg.channel || "";
+  if (repo.includes("/")) {
+    const parts = repo.split("/");
+    owner = parts[0].trim();
+    repo = parts.slice(1).join("/").trim();
+  }
+  return { owner, repo };
+}
+function ghHeaders(cfg, extra) {
+  return {
+    ...(cfg.accessToken ? { Authorization: `Bearer ${cfg.accessToken}` } : {}),
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "dxpro-attendance",
+    ...(extra || {}),
+  };
+}
+
+// 直接コミット禁止ブランチ（PRを経由せず main/master/develop へ直push させない）
+const GH_PROTECTED_BRANCHES = ["main", "master", "develop"];
+// 新規ブランチ作成時のデフォルト分岐元
+const GH_DEFAULT_BASE_BRANCH = "develop";
+
+// 指定ブランチが実在するか確認
+async function ghBranchExists(cfg, owner, repo, branch) {
+  if (!branch) return false;
+  const r = await fetch(
+    `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${encodeURIComponent(branch)}`,
+    { headers: ghHeaders(cfg) },
+  );
+  return r.ok;
+}
+
+// ─── OpenRouterの「現在利用可能な無料モデル」を動的取得（キャッシュ付き） ───
+// ハードコードしたモデル名は提供終了で404になりやすいため、
+// OpenRouterのモデル一覧APIから pricing が全て0のモデルのみを抽出する
+let _orFreeModelsCache = { list: [], fetchedAt: 0 };
+async function getOpenRouterFreeModels() {
+  const CACHE_MS = 30 * 60 * 1000; // 30分キャッシュ
+  if (Date.now() - _orFreeModelsCache.fetchedAt < CACHE_MS && _orFreeModelsCache.list.length) {
+    return _orFreeModelsCache.list;
+  }
+  try {
+    const r = await fetch("https://openrouter.ai/api/v1/models");
+    const data = await r.json().catch(() => ({}));
+    const models = Array.isArray(data.data) ? data.data : [];
+    const free = models.filter((m) => {
+      const p = m.pricing || {};
+      const idLower = (m.id || "").toLowerCase();
+      // 推論（reasoning）専用モデルは、最終回答より前に大量の思考トークンを消費し
+      // max_tokens 内に収まらず本文が空になりやすいため候補から除外する
+      if (/reasoning|thinking/.test(idLower)) return false;
+      return parseFloat(p.prompt || "0") === 0 && parseFloat(p.completion || "0") === 0;
+    });
+    // コード系・指示追従が得意そうなモデルを優先的に先頭へ
+    const priorityKeywords = ["coder", "qwen", "deepseek", "llama-3.3", "llama-3.1", "mistral", "gemini", "gemma"];
+    free.sort((a, b) => {
+      const scoreOf = (m) => {
+        const idLower = (m.id || "").toLowerCase();
+        const idx = priorityKeywords.findIndex((k) => idLower.includes(k));
+        return idx === -1 ? 999 : idx;
+      };
+      return scoreOf(a) - scoreOf(b);
+    });
+    const ids = free.map((m) => m.id);
+    if (ids.length) {
+      _orFreeModelsCache = { list: ids, fetchedAt: Date.now() };
+    }
+    return ids;
+  } catch (e) {
+    console.warn("[tasks] OpenRouter free model list fetch failed:", e.message);
+    return _orFreeModelsCache.list; // 失敗時は古いキャッシュ（あれば）を返す
+  }
+}
+
+// ─────────────────────────────────────────────────────────────
+// POST /tasks/github/:id/comment - GitHub Issue/PR へコメント投稿
+// （連携チャットルームがあれば同時に投稿してチャット側にも共有）
+// ─────────────────────────────────────────────────────────────
+router.post("/tasks/github/:id/comment", requireLogin, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const body = (req.body.body || "").trim();
+    if (!body) return res.json({ ok: false, error: "コメント内容が空です" });
+    const cfg = await getTaskConfig("github", req.session.userId).catch(() => null);
+    if (!cfg || !cfg.enabled)
+      return res.json({ ok: false, error: "GitHub連携が設定されていません" });
+    const { owner, repo } = ghOwnerRepoFromCfg(cfg);
+    if (!owner || !repo)
+      return res.json({ ok: false, error: "オーナー/リポジトリ未設定です" });
+
+    const r = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${id}/comments`,
+      {
+        method: "POST",
+        headers: ghHeaders(cfg, { "Content-Type": "application/json" }),
+        body: JSON.stringify({ body }),
+      },
+    );
+    if (!r.ok) {
+      const txt = await r.text().catch(() => "");
+      const hint403 =
+        r.status === 403
+          ? " ※トークンのスコープに「repo」（書き込み権限）が含まれているか確認してください。また組織リポジトリの場合、Organization settings → Personal access tokens で、このトークンが承認（approve）されているか確認してください（Fine-grained PAT制限が有効な組織では未承認のトークンは読み取りのみ許可され、コメント投稿など書き込み操作は拒否されます）。"
+          : r.status === 404
+            ? " ※Issue/PR番号またはリポジトリ名を確認してください。"
+            : "";
+      return res.json({
+        ok: false,
+        error: `GitHub API エラー (${r.status}): ${txt.substring(0, 200)}${hint403}`,
+      });
+    }
+    const comment = await r.json().catch(() => ({}));
+
+    // 連携済みチャットルームがあればミラー投稿
+    const link = await GithubLink.findOne({ owner, repo, number: Number(id) }).catch(() => null);
+    if (link && link.roomId) {
+      await ChatMessage.create({
+        fromUserId: req.session.userId,
+        roomId: link.roomId,
+        content: `💬 [GitHub #${id} へコメント]\n${body}`,
+      }).catch(() => null);
+      await ChatRoom.findByIdAndUpdate(link.roomId, { lastMessageAt: new Date() }).catch(() => null);
+      if (global.io) global.io.to("room_" + String(link.roomId)).emit("new_message", { roomId: String(link.roomId) });
+    }
+    res.json({ ok: true, url: comment.html_url || "" });
+  } catch (err) {
+    console.error("[tasks] POST github comment error:", err);
+    res.status(500).json({ ok: false, error: "サーバーエラーが発生しました" });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// POST /tasks/github/:id/chat-link - Issue/PR に紐づくチャットルームを
+// 作成（未作成の場合）または取得し、roomId を返す
+// ─────────────────────────────────────────────────────────────
+router.post("/tasks/github/:id/chat-link", requireLogin, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const cfg = await getTaskConfig("github", req.session.userId).catch(() => null);
+    if (!cfg || !cfg.enabled)
+      return res.json({ ok: false, error: "GitHub連携が設定されていません" });
+    const { owner, repo } = ghOwnerRepoFromCfg(cfg);
+    if (!owner || !repo)
+      return res.json({ ok: false, error: "オーナー/リポジトリ未設定です" });
+
+    let link = await GithubLink.findOne({ owner, repo, number: Number(id) });
+    if (link && link.roomId) {
+      // 既存ルームに自分がいなければ参加させる
+      await ChatRoom.findByIdAndUpdate(link.roomId, {
+        $addToSet: { members: req.session.userId },
+      }).catch(() => null);
+      return res.json({ ok: true, roomId: String(link.roomId) });
+    }
+
+    // GitHub側の最新タイトルを取得（任意）
+    let title = `GitHub #${id}`;
+    let type = "issue";
+    try {
+      const r = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${id}`,
+        { headers: ghHeaders(cfg) },
+      );
+      if (r.ok) {
+        const issue = await r.json();
+        title = issue.title || title;
+        type = issue.pull_request ? "pr" : "issue";
+      }
+    } catch {}
+
+    const room = await ChatRoom.create({
+      name: `🐙 ${owner}/${repo} #${id} ${title}`.slice(0, 80),
+      description: `GitHub ${type === "pr" ? "PR" : "Issue"} #${id} 連携ルーム`,
+      icon: "🐙",
+      members: [req.session.userId],
+      admins: [req.session.userId],
+      createdBy: req.session.userId,
+    });
+    link = link
+      ? Object.assign(link, { roomId: room._id, title, type })
+      : new GithubLink({
+          owner,
+          repo,
+          number: Number(id),
+          type,
+          title,
+          roomId: room._id,
+          createdBy: req.session.userId,
+        });
+    await link.save();
+
+    await ChatMessage.create({
+      fromUserId: req.session.userId,
+      roomId: room._id,
+      content: `🐙 GitHub #${id}「${title}」の連携チャットを開始しました。\nhttps://github.com/${owner}/${repo}/issues/${id}`,
+    }).catch(() => null);
+
+    res.json({ ok: true, roomId: String(room._id) });
+  } catch (err) {
+    console.error("[tasks] POST github chat-link error:", err);
+    res.status(500).json({ ok: false, error: "サーバーエラーが発生しました" });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// GitHub ソースコード 閲覧・編集・コミット/プッシュ
+// （GitHub Contents API 経由で直接ブランチへコミットするため
+//   ローカル git clone 不要でそのまま push 相当の操作になる）
+// ─────────────────────────────────────────────────────────────
+router.get("/tasks/github-code", requireLogin, async (req, res) => {
+  const lang = req.lang || req.session?.lang || "ja";
+  try {
+    const { Employee } = require("../models");
+    const employee = req.session.userId
+      ? await Employee.findOne({ userId: req.session.userId }).lean().catch(() => null)
+      : null;
+    const isAdmin = req.session.isAdmin || false;
+    const role = req.session.orgRole || (isAdmin ? "admin" : "employee");
+
+    const cfg = await getTaskConfig("github", req.session.userId).catch(() => null);
+    if (!cfg || !cfg.enabled) return res.redirect("/tasks/settings/github");
+    const { owner, repo } = ghOwnerRepoFromCfg(cfg);
+    if (!owner || !repo) return res.redirect("/tasks/settings/github");
+
+    const reqPath = (req.query.path || "").replace(/^\/+|\/+$/g, "");
+    const branch = req.query.branch || GH_DEFAULT_BASE_BRANCH;
+    const editPath = req.query.edit || "";
+
+    let entries = [];
+    let fileContent = null;
+    let fileSha = "";
+    let error = "";
+    let branches = [];
+    await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches?per_page=100`,
+      { headers: ghHeaders(cfg) },
+    )
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list) => {
+        branches = (Array.isArray(list) ? list : []).map((b) => b.name);
+      })
+      .catch(() => {});
+
+    if (editPath) {
+      const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${editPath.split("/").map(encodeURIComponent).join("/")}${branch ? `?ref=${encodeURIComponent(branch)}` : ""}`;
+      const r = await fetch(url, { headers: ghHeaders(cfg) });
+      if (r.ok) {
+        const data = await r.json();
+        fileSha = data.sha || "";
+        fileContent = data.content
+          ? Buffer.from(data.content, "base64").toString("utf8")
+          : "";
+        // 過去の不具合により「\n」が実際の改行ではなく
+        // バックスラッシュ+n の文字列としてそのまま保存されてしまった
+        // ファイルを自動補正して表示する（実改行がほぼ無く、
+        // 疑似改行だけが大量にある場合に限り変換）
+        if (fileContent) {
+          const realNewlines = (fileContent.match(/\n/g) || []).length;
+          const fakeNewlines = (fileContent.match(/\\n/g) || []).length;
+          if (fakeNewlines > 5 && fakeNewlines > realNewlines * 2) {
+            fileContent = fileContent
+              .replace(/\\r\\n/g, "\n")
+              .replace(/\\n/g, "\n")
+              .replace(/\\t/g, "\t");
+          }
+        }
+      } else {
+        error = `ファイル取得エラー (${r.status})`;
+      }
+    } else {
+      const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${reqPath.split("/").filter(Boolean).map(encodeURIComponent).join("/")}${branch ? `?ref=${encodeURIComponent(branch)}` : ""}`;
+      const r = await fetch(url, { headers: ghHeaders(cfg) });
+      if (r.ok) {
+        const data = await r.json();
+        entries = Array.isArray(data) ? data : [];
+        entries.sort((a, b) =>
+          a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1,
+        );
+      } else {
+        error = `フォルダ取得エラー (${r.status})`;
+      }
+    }
+
+    const parentPath = reqPath.split("/").slice(0, -1).join("/");
+    const breadcrumbs = reqPath
+      ? reqPath.split("/").map((seg, i, arr) => ({
+          name: seg,
+          path: arr.slice(0, i + 1).join("/"),
+        }))
+      : [];
+
+    const listHtml = editPath
+      ? ""
+      : `<div class="ghc-list">
+          ${reqPath ? `<a class="ghc-row" href="/tasks/github-code?path=${encodeURIComponent(parentPath)}&branch=${encodeURIComponent(branch)}"><i class="fa-solid fa-level-up-alt"></i> ..</a>` : ""}
+          ${entries
+            .map((e) =>
+              e.type === "dir"
+                ? `<a class="ghc-row" href="/tasks/github-code?path=${encodeURIComponent(e.path)}&branch=${encodeURIComponent(branch)}"><i class="fa-solid fa-folder" style="color:#f59e0b"></i> ${escapeHtml(e.name)}</a>`
+                : `<a class="ghc-row" href="/tasks/github-code?edit=${encodeURIComponent(e.path)}&branch=${encodeURIComponent(branch)}"><i class="fa-solid fa-file-code" style="color:#64748b"></i> ${escapeHtml(e.name)} <span class="ghc-size">${e.size || 0} B</span></a>`,
+            )
+            .join("")}
+        </div>`;
+
+    const branchOptionsHtml = (bn) =>
+      branches
+        .map(
+          (b) =>
+            `<option value="${escapeHtml(b)}"${b === bn ? " selected" : ""}>${escapeHtml(b)}${GH_PROTECTED_BRANCHES.includes(b) ? "（直接コミット不可）" : ""}</option>`,
+        )
+        .join("") ||
+      `<option value="${escapeHtml(bn)}" selected>${escapeHtml(bn)}</option>`;
+
+    const branchBarHtml = `<div class="ghc-branch-bar">
+      <label>ブランチ: <select id="ghcBranchSelect" class="ghc-input ghc-branch-select" onchange="ghcSwitchBranch(this.value)">${branchOptionsHtml(branch)}</select></label>
+      ${isAdmin ? `<button type="button" class="ghc-diff-btn" onclick="ghcOpenBranchMgr()"><i class="fa-solid fa-code-branch"></i> ブランチ管理</button>` : ""}
+    </div>`;
+
+    const editorHtml = editPath
+      ? `<div class="ghc-editor">
+          <div class="ghc-editor-head">
+            <strong><i class="fa-solid fa-file-code" style="margin-right:6px;color:#64748b"></i>${escapeHtml(editPath)}</strong>
+            <a href="/tasks/github-code?path=${encodeURIComponent(parentPath)}&branch=${encodeURIComponent(branch)}" class="ghc-close">✕ ${escapeHtml(t("tasks.detail_back", lang))}</a>
+          </div>
+          ${
+            GH_PROTECTED_BRANCHES.includes(branch)
+              ? `<div class="ghc-warn"><i class="fa-solid fa-triangle-exclamation"></i> 「${escapeHtml(branch)}」は保護ブランチのため直接コミットできません。右上の「ブランチ管理」または下のブランチ選択から作業ブランチに切り替えてください。</div>`
+              : ""
+          }
+          <form id="ghcCommitForm">
+            <div class="ghc-ai-box">
+              <label class="ghc-branch-label" style="margin-top:0"><i class="fa-solid fa-wand-magic-sparkles" style="color:#7c3aed;margin-right:4px"></i>AIにコードの修正を会話形式で依頼できます（例: "エラーハンドリングを追加して" → "もう少しシンプルにして"）<br><span style="font-weight:400;color:#7c3aed">※ファイルが大きい場合は、エディタ内で修正したい箇所を選択してから実行すると確実です（選択範囲のみ修正）</span></label>
+              <div id="ghcAiChat" class="ghc-ai-chat"></div>
+              <div class="ghc-ai-input-row">
+                <textarea id="ghcAiPrompt" class="ghc-input ghc-ai-textarea" placeholder="修正内容を日本語で指示してください...（Enterで送信 / Shift+Enterで改行）" rows="2"></textarea>
+                <button type="button" id="ghcAiBtn" class="ghc-ai-btn"><i class="fa-solid fa-paper-plane"></i> 送信</button>
+              </div>
+              <div class="ghc-btn-row">
+                <button type="button" id="ghcAiResetBtn" class="ghc-diff-btn"><i class="fa-solid fa-rotate-left"></i> 会話をリセット</button>
+                <span id="ghcAiResult" class="ghc-result"></span>
+              </div>
+            </div>
+            <div class="ghc-code-wrap">
+              <div id="ghcGutter" class="ghc-gutter"></div>
+              <textarea id="ghcContent" class="ghc-textarea" spellcheck="false">${escapeHtml(fileContent || "")}</textarea>
+            </div>
+            <div class="ghc-stats" id="ghcStats"></div>
+            <input type="text" id="ghcMessage" class="ghc-input" placeholder="コミットメッセージ（必須・例: fix: xxxを修正）" required>
+            <label class="ghc-branch-label">コミット先ブランチ（必須・作業ブランチのみ。main/develop不可）
+              <select id="ghcBranch" class="ghc-input ghc-branch-select">${branchOptionsHtml(branch)}</select>
+            </label>
+            <div class="ghc-btn-row">
+              <button type="button" id="ghcDiffBtn" class="ghc-diff-btn"><i class="fa-solid fa-code-compare"></i> 変更内容を確認</button>
+              <button type="submit" class="ghc-commit-btn" id="ghcCommitBtn" disabled><i class="fa-solid fa-code-commit"></i> コミット＆プッシュ</button>
+            </div>
+            <span id="ghcResult" class="ghc-result"></span>
+          </form>
+          <div id="ghcAiDiffModal" class="ghc-diff-modal" style="display:none">
+            <div class="ghc-diff-box">
+              <div class="ghc-diff-head">
+                <strong><i class="fa-solid fa-wand-magic-sparkles" style="margin-right:6px;color:#7c3aed"></i>AI修正案の確認</strong>
+                <button type="button" class="ghc-close" onclick="ghcCloseAiDiff()">✕ 閉じる</button>
+              </div>
+              <div id="ghcAiDiffSummary" class="ghc-diff-summary"></div>
+              <div id="ghcAiDiffBody" class="ghc-diff-body"></div>
+              <div class="ghc-diff-actions">
+                <button type="button" class="ghc-close" onclick="ghcCloseAiDiff()">破棄する</button>
+                <button type="button" class="ghc-commit-btn" onclick="ghcApplyAiEdit()"><i class="fa-solid fa-check"></i> この内容を反映する</button>
+              </div>
+            </div>
+          </div>
+          <div id="ghcDiffModal" class="ghc-diff-modal" style="display:none">
+            <div class="ghc-diff-box">
+              <div class="ghc-diff-head">
+                <strong><i class="fa-solid fa-code-compare" style="margin-right:6px"></i>変更内容の確認</strong>
+                <button type="button" class="ghc-close" onclick="ghcCloseDiff()">✕ 閉じる</button>
+              </div>
+              <div id="ghcDiffSummary" class="ghc-diff-summary"></div>
+              <div id="ghcDiffBody" class="ghc-diff-body"></div>
+              <div class="ghc-diff-actions">
+                <button type="button" class="ghc-close" onclick="ghcCloseDiff()">修正を続ける</button>
+                <button type="button" class="ghc-commit-btn" onclick="ghcConfirmCommit()"><i class="fa-solid fa-code-commit"></i> この内容でコミット＆プッシュ</button>
+              </div>
+            </div>
+          </div>
+        </div>`
+      : "";
+
+    const extraHead = `<style>
+.ghc-wrap { max-width:1500px; margin:0 auto; padding:28px; }
+.page-content { max-width:1500px; }
+.ghc-crumbs { font-size:13px; color:#64748b; margin-bottom:14px; }
+.ghc-crumbs a { color:#1d4ed8; text-decoration:none; }
+.ghc-list { background:#fff; border:1px solid #e2e8f0; border-radius:10px; overflow:hidden; }
+.ghc-row { display:flex; align-items:center; gap:8px; padding:9px 14px; font-size:13px; color:#1e293b; text-decoration:none; border-bottom:1px solid #f1f5f9; }
+.ghc-row:last-child { border-bottom:none; }
+.ghc-row:hover { background:#f8fafc; }
+.ghc-size { margin-left:auto; color:#94a3b8; font-size:11px; }
+.ghc-editor-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:13px; }
+.ghc-close { color:#64748b; text-decoration:none; font-size:12px; background:none; border:none; cursor:pointer; padding:4px 8px; border-radius:6px; }
+.ghc-close:hover { background:#f1f5f9; }
+.ghc-code-wrap { display:flex; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden; background:#0f172a; }
+.ghc-ai-box { background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; padding:12px 14px; margin-bottom:12px; }
+.ghc-ai-textarea { resize:vertical; font-family:inherit; }
+.ghc-ai-btn { background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:9px 16px; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; align-self:flex-end; }
+.ghc-ai-btn:hover { background:#6d28d9; }
+.ghc-ai-btn:disabled { background:#c4b5fd; cursor:not-allowed; }
+.ghc-ai-chat { max-height:300px; overflow-y:auto; margin-bottom:10px; display:flex; flex-direction:column; gap:8px; }
+.ghc-ai-chat:empty { display:none; }
+.ghc-ai-msg { max-width:88%; padding:8px 12px; border-radius:10px; font-size:12.5px; line-height:1.6; white-space:pre-wrap; word-break:break-word; }
+.ghc-ai-msg.user { align-self:flex-end; background:#ede9fe; color:#4c1d95; border-bottom-right-radius:2px; }
+.ghc-ai-msg.ai { align-self:flex-start; background:#fff; border:1px solid #e9d5ff; color:#334155; border-bottom-left-radius:2px; }
+.ghc-ai-msg.ai .ghc-ai-msg-actions { margin-top:6px; display:flex; gap:8px; }
+.ghc-ai-msg-link { font-size:11.5px; color:#7c3aed; text-decoration:underline; cursor:pointer; background:none; border:none; padding:0; }
+.ghc-ai-msg-link:hover { color:#5b21b6; }
+.ghc-ai-input-row { display:flex; gap:8px; align-items:flex-end; }
+.ghc-ai-input-row .ghc-ai-textarea { margin-top:0; flex:1; }
+.ghc-gutter { flex-shrink:0; padding:14px 10px 14px 14px; font-family:monospace; font-size:14px; line-height:1.7; color:#475569; text-align:right; user-select:none; white-space:pre; overflow:hidden; background:#0b1220; }
+.ghc-textarea { flex:1; min-height:560px; font-family:monospace; font-size:14px; line-height:1.7; padding:14px; border:none; outline:none; box-sizing:border-box; background:#0f172a; color:#e2e8f0; resize:none; overflow:hidden; }
+.ghc-stats { font-size:11px; color:#94a3b8; margin-top:4px; }
+.ghc-input { width:100%; margin-top:8px; padding:8px 10px; border:1px solid #e2e8f0; border-radius:8px; font-size:13px; box-sizing:border-box; }
+.ghc-btn-row { display:flex; gap:10px; margin-top:10px; }
+.ghc-diff-btn { background:#f1f5f9; color:#334155; border:1px solid #e2e8f0; border-radius:8px; padding:9px 16px; font-size:13px; font-weight:600; cursor:pointer; }
+.ghc-diff-btn:hover { background:#e2e8f0; }
+.ghc-commit-btn { background:#1d4ed8; color:#fff; border:none; border-radius:8px; padding:9px 18px; font-size:13px; font-weight:600; cursor:pointer; }
+.ghc-commit-btn:hover { background:#1e40af; }
+.ghc-commit-btn:disabled { background:#93c5fd; cursor:not-allowed; }
+.ghc-result { margin-left:10px; font-size:12px; }
+.ghc-diff-modal { position:fixed; inset:0; background:rgba(15,23,42,.6); z-index:9999; display:flex; align-items:center; justify-content:center; padding:20px; }
+.ghc-diff-box { background:#fff; border-radius:12px; max-width:900px; width:100%; max-height:85vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 20px 60px rgba(0,0,0,.3); }
+.ghc-diff-head { display:flex; justify-content:space-between; align-items:center; padding:16px 20px; border-bottom:1px solid #e2e8f0; font-size:14px; }
+.ghc-diff-summary { padding:10px 20px; font-size:12px; color:#475569; border-bottom:1px solid #f1f5f9; }
+.ghc-diff-summary b.add { color:#059669; }
+.ghc-diff-summary b.del { color:#dc2626; }
+.ghc-diff-body { overflow-y:auto; flex:1; font-family:monospace; font-size:12px; line-height:1.6; }
+.ghc-diff-line { display:flex; white-space:pre-wrap; word-break:break-all; padding:1px 14px; }
+.ghc-diff-line .ghc-dl-no { flex-shrink:0; width:70px; color:#94a3b8; user-select:none; }
+.ghc-diff-line.add { background:#ecfdf5; color:#065f46; }
+.ghc-diff-line.del { background:#fef2f2; color:#991b1b; }
+.ghc-diff-actions { display:flex; justify-content:flex-end; gap:10px; padding:14px 20px; border-top:1px solid #e2e8f0; }
+.ghc-branch-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px; padding:10px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:13px; }
+.ghc-branch-bar label { display:flex; align-items:center; gap:8px; font-weight:600; color:#334155; }
+.ghc-branch-select { width:auto!important; margin-top:0!important; display:inline-block; }
+.ghc-branch-label { display:block; margin-top:10px; font-size:12px; color:#64748b; font-weight:600; }
+.ghc-warn { background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:8px; padding:10px 14px; font-size:12.5px; margin-bottom:12px; }
+.ghc-branch-list { max-height:260px; overflow-y:auto; margin-top:10px; }
+.ghc-branch-item { display:flex; align-items:center; justify-content:space-between; padding:8px 10px; border-bottom:1px solid #f1f5f9; font-size:13px; }
+.ghc-branch-item:last-child { border-bottom:none; }
+.ghc-branch-del { background:#fee2e2; color:#dc2626; border:none; border-radius:6px; padding:4px 10px; font-size:11px; font-weight:600; cursor:pointer; }
+.ghc-branch-del:hover { background:#fecaca; }
+.ghc-branch-del:disabled { opacity:.4; cursor:not-allowed; }
+.ghc-protected-tag { font-size:10px; color:#92400e; background:#fef3c7; padding:1px 6px; border-radius:4px; margin-left:6px; }
+</style>
+<script>
+document.addEventListener('DOMContentLoaded', function(){
+  var OWNER = ${JSON.stringify(owner)};
+  var REPO = ${JSON.stringify(repo)};
+  var PROTECTED = ${JSON.stringify(GH_PROTECTED_BRANCHES)};
+  var CUR_PATH = ${JSON.stringify(reqPath)};
+  var CUR_EDIT = ${JSON.stringify(editPath)};
+
+  window.ghcSwitchBranch = function(name) {
+    var params = new URLSearchParams();
+    if (CUR_EDIT) params.set('edit', CUR_EDIT);
+    else if (CUR_PATH) params.set('path', CUR_PATH);
+    params.set('branch', name);
+    window.location.href = '/tasks/github-code?' + params.toString();
+  };
+
+  var branchSelect = document.getElementById('ghcBranch');
+  var commitBtn2 = document.getElementById('ghcCommitBtn');
+  function checkProtected() {
+    if (!branchSelect || !commitBtn2) return;
+    if (PROTECTED.indexOf(branchSelect.value) !== -1) {
+      commitBtn2.disabled = true;
+      commitBtn2.title = 'main/develop等の保護ブランチには直接コミットできません';
+    } else {
+      commitBtn2.title = '';
+      // renderStats() 側の「変更あり」判定と連動させる
+      if (window.__ghcHasChange) commitBtn2.disabled = false;
+    }
+  }
+  if (branchSelect) {
+    branchSelect.addEventListener('change', checkProtected);
+    checkProtected();
+  }
+
+  // ── ブランチ管理（管理者のみ） ─────────────────────────
+  window.ghcOpenBranchMgr = function() {
+    var modal = document.getElementById('ghcBranchMgrModal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    ghcLoadBranchList();
+  };
+  window.ghcCloseBranchMgr = function() {
+    var modal = document.getElementById('ghcBranchMgrModal');
+    if (modal) modal.style.display = 'none';
+  };
+  function ghcLoadBranchList() {
+    var listEl = document.getElementById('ghcBranchList');
+    if (!listEl) return;
+    listEl.innerHTML = '読み込み中...';
+    fetch('/tasks/github-code/branches?owner=' + encodeURIComponent(OWNER) + '&repo=' + encodeURIComponent(REPO))
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        if (!d.ok) { listEl.innerHTML = '❌ ' + d.error; return; }
+        listEl.innerHTML = d.branches.map(function(b){
+          var isProtected = PROTECTED.indexOf(b) !== -1;
+          return '<div class="ghc-branch-item"><span>' + b + (isProtected ? '<span class="ghc-protected-tag">保護</span>' : '') + '</span>' +
+            '<button class="ghc-branch-del" ' + (isProtected ? 'disabled' : '') + ' onclick="ghcDeleteBranch(\\'' + b + '\\')">削除</button></div>';
+        }).join('');
+      })
+      .catch(function(e){ listEl.innerHTML = '❌ ' + e.message; });
+  }
+  window.ghcCreateBranch = function() {
+    var name = document.getElementById('ghcNewBranchName').value.trim();
+    var base = document.getElementById('ghcNewBranchBase').value;
+    var resEl = document.getElementById('ghcBranchMgrResult');
+    if (!name) { resEl.textContent = 'ブランチ名を入力してください。'; resEl.style.color = '#dc2626'; return; }
+    resEl.textContent = '作成中...'; resEl.style.color = '#64748b';
+    fetch('/tasks/github-code/branches', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ owner: OWNER, repo: REPO, name: name, base: base })
+    }).then(function(r){ return r.json(); }).then(function(d){
+      if (d.ok) {
+        resEl.style.color = '#059669';
+        resEl.textContent = '✅ ブランチ「' + name + '」を作成しました';
+        document.getElementById('ghcNewBranchName').value = '';
+        ghcLoadBranchList();
+      } else {
+        resEl.style.color = '#dc2626';
+        resEl.textContent = '❌ ' + d.error;
+      }
+    }).catch(function(e){ resEl.style.color = '#dc2626'; resEl.textContent = '❌ ' + e.message; });
+  };
+  window.ghcDeleteBranch = function(name) {
+    if (!confirm('ブランチ「' + name + '」を削除しますか？この操作は取り消せません。')) return;
+    var resEl = document.getElementById('ghcBranchMgrResult');
+    resEl.textContent = '削除中...'; resEl.style.color = '#64748b';
+    fetch('/tasks/github-code/branches/' + encodeURIComponent(name) + '?owner=' + encodeURIComponent(OWNER) + '&repo=' + encodeURIComponent(REPO), {
+      method: 'DELETE',
+    }).then(function(r){ return r.json(); }).then(function(d){
+      if (d.ok) {
+        resEl.style.color = '#059669';
+        resEl.textContent = '✅ 削除しました';
+        ghcLoadBranchList();
+      } else {
+        resEl.style.color = '#dc2626';
+        resEl.textContent = '❌ ' + d.error;
+      }
+    }).catch(function(e){ resEl.style.color = '#dc2626'; resEl.textContent = '❌ ' + e.message; });
+  };
+});
+</script>
+<script>
+document.addEventListener('DOMContentLoaded', function(){
+(function(){
+  var ta = document.getElementById('ghcContent');
+  var gutter = document.getElementById('ghcGutter');
+  var statsEl = document.getElementById('ghcStats');
+  var ORIGINAL_CONTENT = ${JSON.stringify(fileContent || "")};
+  var commitBtn = document.getElementById('ghcCommitBtn');
+  if (!ta) return;
+
+  function renderGutter() {
+    var lines = ta.value.split('\\n').length;
+    var nums = [];
+    for (var i = 1; i <= lines; i++) nums.push(i);
+    gutter.textContent = nums.join('\\n');
+    // textarea の高さをコンテンツ全体に合わせて自動調整し、
+    // スクロールせずに全行が見えるようにする
+    ta.style.height = 'auto';
+    var h = Math.max(560, ta.scrollHeight);
+    ta.style.height = h + 'px';
+    gutter.style.height = h + 'px';
+  }
+  function renderStats() {
+    var lines = ta.value.split('\\n').length;
+    var chars = ta.value.length;
+    var changed = ta.value !== ORIGINAL_CONTENT;
+    window.__ghcHasChange = changed;
+    statsEl.innerHTML = lines + ' 行 / ' + chars + ' 文字' + (changed ? ' <span style="color:#d97706">（未保存の変更あり）</span>' : '');
+    var branchSel = document.getElementById('ghcBranch');
+    var isProtected = branchSel && (${JSON.stringify(GH_PROTECTED_BRANCHES)}).indexOf(branchSel.value) !== -1;
+    commitBtn.disabled = !changed || isProtected;
+  }
+  ta.addEventListener('input', function(){ renderGutter(); renderStats(); });
+  var ghcBranchSel = document.getElementById('ghcBranch');
+  if (ghcBranchSel) ghcBranchSel.addEventListener('change', renderStats);
+  renderGutter();
+  renderStats();
+
+  // 簡易LCSベースの行差分
+  function diffLines(oldText, newText) {
+    var a = oldText.split('\\n'), b = newText.split('\\n');
+    var n = a.length, m = b.length;
+    var dp = new Array(n + 1);
+    for (var i = 0; i <= n; i++) dp[i] = new Array(m + 1).fill(0);
+    for (i = n - 1; i >= 0; i--) {
+      for (var j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i+1][j+1] + 1 : Math.max(dp[i+1][j], dp[i][j+1]);
+      }
+    }
+    var result = []; i = 0; j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) { result.push({type:'ctx', text:a[i]}); i++; j++; }
+      else if (dp[i+1][j] >= dp[i][j+1]) { result.push({type:'del', text:a[i]}); i++; }
+      else { result.push({type:'add', text:b[j]}); j++; }
+    }
+    while (i < n) { result.push({type:'del', text:a[i]}); i++; }
+    while (j < m) { result.push({type:'add', text:b[j]}); j++; }
+    return result;
+  }
+
+  window.ghcCloseDiff = function(){ document.getElementById('ghcDiffModal').style.display = 'none'; };
+  window.ghcConfirmCommit = function(){
+    document.getElementById('ghcDiffModal').style.display = 'none';
+    doCommit();
+  };
+
+  document.getElementById('ghcDiffBtn').addEventListener('click', function(){
+    var diff = diffLines(ORIGINAL_CONTENT, ta.value);
+    var added = diff.filter(function(d){ return d.type === 'add'; }).length;
+    var removed = diff.filter(function(d){ return d.type === 'del'; }).length;
+    if (added === 0 && removed === 0) {
+      alert('変更がありません。');
+      return;
+    }
+    document.getElementById('ghcDiffSummary').innerHTML =
+      '<b class="add">+' + added + ' 行追加</b> ／ <b class="del">-' + removed + ' 行削除</b>';
+    var bodyEl = document.getElementById('ghcDiffBody');
+    var oldNo = 0, newNo = 0;
+    bodyEl.innerHTML = diff.map(function(d){
+      var cls = d.type === 'add' ? 'add' : d.type === 'del' ? 'del' : '';
+      var prefix = d.type === 'add' ? '+' : d.type === 'del' ? '-' : ' ';
+      var lineNo;
+      if (d.type === 'add') { newNo++; lineNo = '    ' + newNo; }
+      else if (d.type === 'del') { oldNo++; lineNo = oldNo + '    '; }
+      else { oldNo++; newNo++; lineNo = oldNo + ' ' + newNo; }
+      var esc = d.text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      return '<div class="ghc-diff-line ' + cls + '"><span class="ghc-dl-no">' + lineNo + '</span>' + prefix + ' ' + esc + '</div>';
+    }).join('');
+    document.getElementById('ghcDiffModal').style.display = 'flex';
+  });
+
+  // ── AIによるコード修正案生成（会話形式） ──
+  var __ghcAiProposals = {}; // id -> { content, mode, selStart, selEnd, baseValue }
+  var __ghcAiCurrentId = null;
+  var __ghcAiHistory = []; // 過去の指示文のみ（コード本文は毎回最新のエディタ内容を使う）
+  var __ghcAiSeq = 0;
+
+  function ghcAiEscape(s) {
+    return (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+  function ghcAiAppendMsg(role, html, opts) {
+    var chatEl = document.getElementById('ghcAiChat');
+    var id = 'ghcAiMsg' + (++__ghcAiSeq);
+    var div = document.createElement('div');
+    div.className = 'ghc-ai-msg ' + role;
+    div.id = id;
+    div.innerHTML = html;
+    chatEl.appendChild(div);
+    chatEl.scrollTop = chatEl.scrollHeight;
+    return id;
+  }
+
+  window.ghcCloseAiDiff = function(){ document.getElementById('ghcAiDiffModal').style.display = 'none'; };
+  window.ghcShowAiDiff = function(id) {
+    var p = __ghcAiProposals[id];
+    if (!p) return;
+    __ghcAiCurrentId = id;
+    var newFullValue = p.mode === 'selection'
+      ? (p.baseValue.slice(0, p.selStart) + p.content + p.baseValue.slice(p.selEnd))
+      : p.content;
+    var diff = diffLines(p.baseValue, newFullValue);
+    var added = diff.filter(function(x){ return x.type === 'add'; }).length;
+    var removed = diff.filter(function(x){ return x.type === 'del'; }).length;
+    var summaryHtml = '<b class="add">+' + added + ' 行追加</b> ／ <b class="del">-' + removed + ' 行削除</b>';
+    if (p.warnings && p.warnings.length) {
+      summaryHtml += '<div style="margin-top:8px;color:#b45309;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:8px 10px;">' +
+        '<i class="fa-solid fa-triangle-exclamation"></i> 静的解析で問題が見つかりました:<br>' +
+        p.warnings.map(function(w){ return '・' + ghcAiEscape(w); }).join('<br>') +
+        '</div>';
+    }
+    document.getElementById('ghcAiDiffSummary').innerHTML = summaryHtml;
+    var bodyEl = document.getElementById('ghcAiDiffBody');
+    var oldNo = 0, newNo = 0;
+    bodyEl.innerHTML = diff.map(function(d2){
+      var cls = d2.type === 'add' ? 'add' : d2.type === 'del' ? 'del' : '';
+      var prefix = d2.type === 'add' ? '+' : d2.type === 'del' ? '-' : ' ';
+      var lineNo;
+      if (d2.type === 'add') { newNo++; lineNo = '    ' + newNo; }
+      else if (d2.type === 'del') { oldNo++; lineNo = oldNo + '    '; }
+      else { oldNo++; newNo++; lineNo = oldNo + ' ' + newNo; }
+      return '<div class="ghc-diff-line ' + cls + '"><span class="ghc-dl-no">' + lineNo + '</span>' + prefix + ' ' + ghcAiEscape(d2.text) + '</div>';
+    }).join('');
+    document.getElementById('ghcAiDiffModal').style.display = 'flex';
+  };
+  window.ghcApplyAiEdit = function(){
+    var p = __ghcAiProposals[__ghcAiCurrentId];
+    if (p) {
+      if (p.mode === 'selection') {
+        ta.value = ta.value.slice(0, p.selStart) + p.content + ta.value.slice(p.selEnd);
+      } else {
+        ta.value = p.content;
+      }
+      renderGutter();
+      renderStats();
+      var msgEl = document.getElementById(__ghcAiCurrentId + '-status');
+      if (msgEl) msgEl.textContent = '✅ 反映済み';
+    }
+    document.getElementById('ghcAiDiffModal').style.display = 'none';
+  };
+
+  var ghcAiResetBtn = document.getElementById('ghcAiResetBtn');
+  if (ghcAiResetBtn) {
+    ghcAiResetBtn.addEventListener('click', function(){
+      __ghcAiHistory = [];
+      __ghcAiProposals = {};
+      document.getElementById('ghcAiChat').innerHTML = '';
+      document.getElementById('ghcAiResult').textContent = '';
+    });
+  }
+
+  function ghcAiSend() {
+    var promptEl = document.getElementById('ghcAiPrompt');
+    var aiResEl = document.getElementById('ghcAiResult');
+    var ghcAiBtn = document.getElementById('ghcAiBtn');
+    var instruction = promptEl.value.trim();
+    if (!instruction) { alert('AIへの修正指示を入力してください。'); return; }
+    var selStart = ta.selectionStart;
+    var selEnd = ta.selectionEnd;
+    var hasSelection = selEnd > selStart;
+    var selectedText = hasSelection ? ta.value.slice(selStart, selEnd) : '';
+    var baseValue = ta.value;
+
+    ghcAiAppendMsg('user', ghcAiEscape(instruction));
+    promptEl.value = '';
+    var loadingId = ghcAiAppendMsg('ai', '<i class="fa-solid fa-spinner fa-spin"></i> 考え中...');
+
+    ghcAiBtn.disabled = true;
+    aiResEl.textContent = '';
+    var reqBody = {
+      path: ${JSON.stringify(editPath)},
+      instruction: instruction,
+      history: __ghcAiHistory.slice(-6),
+    };
+    if (hasSelection) {
+      reqBody.selStart = selStart;
+      reqBody.selEnd = selEnd;
+      reqBody.selectedText = selectedText;
+    } else {
+      reqBody.content = baseValue;
+    }
+    fetch('/tasks/github-code/ai-edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reqBody)
+    }).then(function(r){ return r.json(); }).then(function(d){
+      ghcAiBtn.disabled = false;
+      var loadingEl = document.getElementById(loadingId);
+      if (!d.ok) {
+        if (loadingEl) loadingEl.innerHTML = '❌ ' + ghcAiEscape(d.error || 'AI修正に失敗しました');
+        return;
+      }
+      __ghcAiHistory.push(instruction);
+      var pid = loadingId;
+      __ghcAiProposals[pid] = {
+        content: d.content,
+        mode: d.mode === 'selection' ? 'selection' : 'full',
+        selStart: selStart,
+        selEnd: selEnd,
+        baseValue: baseValue,
+        warnings: d.warnings || [],
+      };
+      var modelTag = d.model ? ' <span style="color:#94a3b8;font-size:11px">(' + ghcAiEscape(d.model) + ')</span>' : '';
+      var warnBadge = (d.warnings && d.warnings.length) ? ' ⚠️' : '';
+      if (loadingEl) {
+        loadingEl.innerHTML = '修正案ができました' + warnBadge + modelTag +
+          '<div class="ghc-ai-msg-actions">' +
+          '<button type="button" class="ghc-ai-msg-link" onclick="ghcShowAiDiff(\\'' + pid + '\\')"><i class="fa-solid fa-code-compare"></i> 差分を確認して反映</button>' +
+          '<span id="' + pid + '-status" style="font-size:11px;color:#94a3b8"></span>' +
+          '</div>';
+      }
+    }).catch(function(e){
+      ghcAiBtn.disabled = false;
+      var loadingEl = document.getElementById(loadingId);
+      if (loadingEl) loadingEl.innerHTML = '❌ ' + ghcAiEscape(e.message);
+    });
+  }
+
+  var ghcAiBtn = document.getElementById('ghcAiBtn');
+  if (ghcAiBtn) {
+    ghcAiBtn.addEventListener('click', ghcAiSend);
+    var ghcAiPromptEl = document.getElementById('ghcAiPrompt');
+    if (ghcAiPromptEl) {
+      ghcAiPromptEl.addEventListener('keydown', function(e){
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          ghcAiSend();
+        }
+      });
+    }
+  }
+
+  function doCommit() {
+    var resEl = document.getElementById('ghcResult');
+    var msg = document.getElementById('ghcMessage').value;
+    if (!msg || !msg.trim()) { alert('コミットメッセージを入力してください。'); return; }
+    resEl.style.color = '#64748b';
+    resEl.textContent = '送信中...';
+    fetch('/tasks/github-code/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: ${JSON.stringify(editPath)},
+        content: ta.value,
+        message: msg,
+        branch: document.getElementById('ghcBranch').value,
+        sha: ${JSON.stringify(fileSha)},
+      })
+    }).then(function(r){ return r.json(); }).then(function(d){
+      if (d.ok) {
+        resEl.style.color = '#059669';
+        resEl.innerHTML = '✅ コミット完了: <a href="' + d.commitUrl + '" target="_blank">' + (d.sha||'').slice(0,7) + '</a>';
+        ORIGINAL_CONTENT = ta.value;
+        renderStats();
+      } else {
+        resEl.style.color = '#dc2626';
+        resEl.textContent = '❌ ' + d.error;
+      }
+    }).catch(function(e){
+      resEl.style.color = '#dc2626';
+      resEl.textContent = '❌ ' + e.message;
+    });
+  }
+
+  document.getElementById('ghcCommitForm').addEventListener('submit', function(e){
+    e.preventDefault();
+    doCommit();
+  });
+})();
+});
+</script>`;
+
+    const html =
+      buildPageShell({
+        title: `${owner}/${repo} - コード編集`,
+        currentPath: "/tasks",
+        employee,
+        isAdmin,
+        role,
+        extraHead,
+        lang,
+      }) +
+      `<div class="main-content"><div class="ghc-wrap">
+        <div class="ghc-crumbs">
+          <a href="/tasks/github">GitHub タスク</a> /
+          <a href="/tasks/github-code">${escapeHtml(owner)}/${escapeHtml(repo)}</a>
+          ${breadcrumbs.map((b) => ` / <a href="/tasks/github-code?path=${encodeURIComponent(b.path)}&branch=${encodeURIComponent(branch)}">${escapeHtml(b.name)}</a>`).join("")}
+        </div>
+        ${branchBarHtml}
+        ${error ? `<div style="color:#dc2626;margin-bottom:12px">${escapeHtml(error)}</div>` : ""}
+        ${listHtml}
+        ${editorHtml}
+        ${
+          isAdmin
+            ? `<div id="ghcBranchMgrModal" class="ghc-diff-modal" style="display:none">
+                <div class="ghc-diff-box" style="max-width:600px">
+                  <div class="ghc-diff-head">
+                    <strong><i class="fa-solid fa-code-branch" style="margin-right:6px"></i>ブランチ管理</strong>
+                    <button type="button" class="ghc-close" onclick="ghcCloseBranchMgr()">✕ 閉じる</button>
+                  </div>
+                  <div style="padding:16px 20px">
+                    <div style="display:flex;gap:8px;margin-bottom:14px">
+                      <input type="text" id="ghcNewBranchName" class="ghc-input" placeholder="新しいブランチ名（例: feature/xxx）" style="margin-top:0">
+                      <select id="ghcNewBranchBase" class="ghc-input ghc-branch-select" style="margin-top:0;max-width:160px">${branchOptionsHtml(GH_DEFAULT_BASE_BRANCH)}</select>
+                      <button type="button" class="ghc-commit-btn" onclick="ghcCreateBranch()" style="white-space:nowrap"><i class="fa-solid fa-plus"></i> 作成</button>
+                    </div>
+                    <div id="ghcBranchMgrResult" class="ghc-result"></div>
+                    <div id="ghcBranchList" class="ghc-branch-list"></div>
+                  </div>
+                </div>
+              </div>`
+            : ""
+        }
+      </div></div>` +
+      pageFooter();
+    res.send(html);
+  } catch (err) {
+    console.error("[tasks] GET github-code error:", err);
+    res.status(500).send("サーバーエラーが発生しました。");
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// POST /tasks/github-code/commit - Contents API 経由でコミット＆プッシュ
+// ─────────────────────────────────────────────────────────────
+router.post("/tasks/github-code/commit", requireLogin, async (req, res) => {
+  try {
+    const { path: filePath, content, message, branch, sha } = req.body || {};
+    if (!filePath || !message || !message.trim())
+      return res.json({
+        ok: false,
+        error: "パスとコミットメッセージは必須です",
+      });
+    if (!branch || !branch.trim())
+      return res.json({
+        ok: false,
+        error:
+          "コミット先ブランチを指定してください（main/developへの直接コミットはできません）",
+      });
+    if (GH_PROTECTED_BRANCHES.includes(branch.trim()))
+      return res.json({
+        ok: false,
+        error: `「${branch}」は保護ブランチのため直接コミットできません。作業ブランチを作成してPR経由で変更を反映してください。`,
+      });
+    const cfg = await getTaskConfig("github", req.session.userId).catch(() => null);
+    if (!cfg || !cfg.enabled)
+      return res.json({ ok: false, error: "GitHub連携が設定されていません" });
+    const { owner, repo } = ghOwnerRepoFromCfg(cfg);
+    if (!owner || !repo)
+      return res.json({ ok: false, error: "オーナー/リポジトリ未設定です" });
+
+    const branchOk = await ghBranchExists(cfg, owner, repo, branch.trim());
+    if (!branchOk)
+      return res.json({
+        ok: false,
+        error: `ブランチ「${branch}」はリポジトリ上に存在しません。先にブランチを作成してください（管理者は「ブランチ管理」から作成できます）。`,
+      });
+
+    const actingUser = await User.findById(req.session.userId)
+      .select("username email")
+      .lean()
+      .catch(() => null);
+    const committerName = (actingUser && actingUser.username) || "NOKORI User";
+    const committerEmail =
+      (actingUser && actingUser.email && actingUser.email.trim()) ||
+      `${committerName.replace(/[^A-Za-z0-9._-]/g, "") || "user"}@nokori.local`;
+
+    const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${filePath.split("/").map(encodeURIComponent).join("/")}`;
+    const payload = {
+      message,
+      content: Buffer.from(content ?? "", "utf8").toString("base64"),
+      ...(sha ? { sha } : {}),
+      branch: branch.trim(),
+      committer: { name: committerName, email: committerEmail },
+      author: { name: committerName, email: committerEmail },
+    };
+    const r = await fetch(url, {
+      method: "PUT",
+      headers: ghHeaders(cfg, { "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      return res.json({
+        ok: false,
+        error: `コミット失敗 (${r.status}): ${data.message || ""}`,
+      });
+    }
+    res.json({
+      ok: true,
+      sha: data.commit ? data.commit.sha : "",
+      commitUrl: data.commit ? data.commit.html_url : "",
+    });
+  } catch (err) {
+    console.error("[tasks] POST github-code/commit error:", err);
+    res.status(500).json({ ok: false, error: "サーバーエラーが発生しました" });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// GET /tasks/github-code/branches - ブランチ一覧取得
+// ─────────────────────────────────────────────────────────────
+router.get("/tasks/github-code/branches", requireLogin, async (req, res) => {
+  try {
+    const cfg = await getTaskConfig("github", req.session.userId).catch(() => null);
+    if (!cfg || !cfg.enabled)
+      return res.json({ ok: false, error: "GitHub連携が設定されていません" });
+    const { owner, repo } = ghOwnerRepoFromCfg(cfg);
+    if (!owner || !repo)
+      return res.json({ ok: false, error: "オーナー/リポジトリ未設定です" });
+    const r = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches?per_page=100`,
+      { headers: ghHeaders(cfg) },
+    );
+    const data = await r.json().catch(() => []);
+    if (!r.ok)
+      return res.json({
+        ok: false,
+        error: `ブランチ一覧取得失敗 (${r.status}): ${(data && data.message) || ""}`,
+      });
+    res.json({
+      ok: true,
+      branches: Array.isArray(data) ? data.map((b) => b.name) : [],
+      protected: GH_PROTECTED_BRANCHES,
+    });
+  } catch (err) {
+    console.error("[tasks] GET github-code/branches error:", err);
+    res.status(500).json({ ok: false, error: "サーバーエラーが発生しました" });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// POST /tasks/github-code/branches - ブランチ作成（管理者のみ）
+// ─────────────────────────────────────────────────────────────
+router.post("/tasks/github-code/branches", requireLogin, async (req, res) => {
+  try {
+    if (!req.session.isAdmin)
+      return res.json({ ok: false, error: "管理者のみブランチを作成できます" });
+    const { name, base } = req.body || {};
+    if (!name || !name.trim())
+      return res.json({ ok: false, error: "ブランチ名を入力してください" });
+    const newName = name.trim();
+    if (!/^[A-Za-z0-9._\/-]+$/.test(newName))
+      return res.json({ ok: false, error: "ブランチ名に使用できない文字が含まれています" });
+    const baseName = (base && base.trim()) || GH_DEFAULT_BASE_BRANCH;
+    const cfg = await getTaskConfig("github", req.session.userId).catch(() => null);
+    if (!cfg || !cfg.enabled)
+      return res.json({ ok: false, error: "GitHub連携が設定されていません" });
+    const { owner, repo } = ghOwnerRepoFromCfg(cfg);
+    if (!owner || !repo)
+      return res.json({ ok: false, error: "オーナー/リポジトリ未設定です" });
+
+    const baseOk = await ghBranchExists(cfg, owner, repo, baseName);
+    if (!baseOk)
+      return res.json({
+        ok: false,
+        error: `ベースブランチ「${baseName}」が存在しません`,
+      });
+    const existing = await ghBranchExists(cfg, owner, repo, newName);
+    if (existing)
+      return res.json({
+        ok: false,
+        error: `ブランチ「${newName}」は既に存在します`,
+      });
+
+    const refRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/ref/heads/${encodeURIComponent(baseName)}`,
+      { headers: ghHeaders(cfg) },
+    );
+    const refData = await refRes.json().catch(() => ({}));
+    if (!refRes.ok || !refData.object || !refData.object.sha)
+      return res.json({
+        ok: false,
+        error: `ベースブランチのSHA取得に失敗しました (${refRes.status})`,
+      });
+
+    const createRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs`,
+      {
+        method: "POST",
+        headers: ghHeaders(cfg, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          ref: `refs/heads/${newName}`,
+          sha: refData.object.sha,
+        }),
+      },
+    );
+    const createData = await createRes.json().catch(() => ({}));
+    if (!createRes.ok)
+      return res.json({
+        ok: false,
+        error: `ブランチ作成失敗 (${createRes.status}): ${createData.message || ""}`,
+      });
+    res.json({ ok: true, branch: newName });
+  } catch (err) {
+    console.error("[tasks] POST github-code/branches error:", err);
+    res.status(500).json({ ok: false, error: "サーバーエラーが発生しました" });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// DELETE /tasks/github-code/branches/:name - ブランチ削除（管理者のみ）
+// ─────────────────────────────────────────────────────────────
+router.delete("/tasks/github-code/branches/:name", requireLogin, async (req, res) => {
+  try {
+    if (!req.session.isAdmin)
+      return res.json({ ok: false, error: "管理者のみブランチを削除できます" });
+    const name = decodeURIComponent(req.params.name || "").trim();
+    if (!name) return res.json({ ok: false, error: "ブランチ名が不正です" });
+    if (GH_PROTECTED_BRANCHES.includes(name))
+      return res.json({
+        ok: false,
+        error: `「${name}」は保護ブランチのため削除できません`,
+      });
+    const cfg = await getTaskConfig("github", req.session.userId).catch(() => null);
+    if (!cfg || !cfg.enabled)
+      return res.json({ ok: false, error: "GitHub連携が設定されていません" });
+    const { owner, repo } = ghOwnerRepoFromCfg(cfg);
+    if (!owner || !repo)
+      return res.json({ ok: false, error: "オーナー/リポジトリ未設定です" });
+
+    const r = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs/heads/${encodeURIComponent(name)}`,
+      { method: "DELETE", headers: ghHeaders(cfg) },
+    );
+    if (r.status === 204 || r.ok) return res.json({ ok: true });
+    const data = await r.json().catch(() => ({}));
+    res.json({
+      ok: false,
+      error: `ブランチ削除失敗 (${r.status}): ${data.message || ""}`,
+    });
+  } catch (err) {
+    console.error("[tasks] DELETE github-code/branches/:name error:", err);
+    res.status(500).json({ ok: false, error: "サーバーエラーが発生しました" });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// POST /tasks/github-code/ai-edit - AIにコード修正案を生成させる
+// ─────────────────────────────────────────────────────────────
+router.post("/tasks/github-code/ai-edit", requireLogin, async (req, res) => {
+  try {
+    const {
+      path: filePath,
+      content,
+      instruction,
+      selStart,
+      selEnd,
+      selectedText,
+      history,
+    } = req.body || {};
+    if (!instruction || !instruction.trim())
+      return res.json({ ok: false, error: "修正指示を入力してください" });
+
+    // 会話履歴（過去の指示文のみ。コード本文は毎回最新のものを使うため含めない）
+    const historyText =
+      Array.isArray(history) && history.length
+        ? history
+            .filter((h) => typeof h === "string" && h.trim())
+            .slice(-6)
+            .map((h, i) => `${i + 1}. ${h.trim()}`)
+            .join("\n")
+        : "";
+
+    const hasSelection =
+      typeof selectedText === "string" &&
+      selectedText.length > 0 &&
+      Number.isInteger(selStart) &&
+      Number.isInteger(selEnd);
+
+    // ファイル全体を無選択でAIに渡す場合、大きすぎると無料モデルの出力上限を
+    // 超えてほぼ確実に失敗するため、事前にガードして分かりやすい案内を返す
+    const FULL_FILE_SIZE_LIMIT = 6000; // 文字数
+    if (!hasSelection && (content || "").length > FULL_FILE_SIZE_LIMIT) {
+      return res.json({
+        ok: false,
+        error: `ファイルが大きいため（${(content || "").length}文字）、ファイル全体をAIに修正させることはできません。エディタ内で修正したい箇所をドラッグして選択してから「AIで修正案を生成」を押してください（選択範囲のみ修正します）。`,
+      });
+    }
+
+    const apiKey = process.env.OPENAI_API_KEY || process.env.OPENAI_DIRECT_KEY;
+    if (!apiKey)
+      return res.json({
+        ok: false,
+        error: "OPENAI_API_KEY が未設定です。.env にAPIキーを追加してください。",
+      });
+
+    const { default: OpenAI } = require("openai");
+    const baseURL = process.env.OPENAI_BASE_URL;
+    const isOpenRouter = /openrouter\.ai/i.test(baseURL || "");
+    // コード修正専用に無料枠のモデルを優先使用（課金が発生しない運用にするため）
+    // OPENAI_CODE_MODEL が指定されていればそれを最優先で試す。
+    // 固定モデル名は提供終了で404になりやすいため、OpenRouterの最新モデル一覧から
+    // 「価格0円」のモデルを動的に取得し、それをメインの候補として使う。
+    const FALLBACK_FREE_MODELS = [
+      "qwen/qwen-2.5-coder-32b-instruct:free",
+      "deepseek/deepseek-chat-v3.1:free",
+      "meta-llama/llama-3.3-70b-instruct:free",
+      "meta-llama/llama-3.1-8b-instruct:free",
+      "mistralai/mistral-7b-instruct:free",
+    ];
+    let candidateModels;
+    if (isOpenRouter) {
+      const dynamicFree = await getOpenRouterFreeModels();
+      const merged = [
+        process.env.OPENAI_CODE_MODEL,
+        ...dynamicFree,
+        ...FALLBACK_FREE_MODELS,
+      ].filter(Boolean);
+      // 重複除去
+      candidateModels = [...new Set(merged)].slice(0, 12);
+    } else {
+      candidateModels = [process.env.OPENAI_MODEL || "gpt-4o-mini"];
+    }
+    const openai = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) });
+
+    const ext = (filePath || "").split(".").pop() || "";
+    const historyBlock = historyText
+      ? `\n# これまでの会話での指示（新しい指示の意図を理解する参考情報。既に反映済みの可能性があります）\n${historyText}\n`
+      : "";
+    let prompt;
+    if (hasSelection) {
+      // 選択範囲のみを渡し、その部分だけの修正後テキストを返してもらう（軽量・高速・無料枠で確実に収まる）
+      prompt = `あなたは熟練のソフトウェアエンジニアです。以下はファイル（${filePath || "unknown"}）内の一部抜粋です。この抜粋だけをユーザーの指示に従って修正してください。
+${historyBlock}
+# ルール
+- 出力は修正後の「抜粋部分」のみとしてください。説明文・前置き・コードブロックの\`\`\`は一切付けないでください。
+- 抜粋の前後にある他のコードとの整合性（インデント・構文）を保ってください。
+- 抜粋の範囲外は一切出力しないでください。
+- 「今回の指示」のみを適用してください。以前の指示は既に反映済みの前提のコードが渡されています。
+
+# 今回の指示
+${instruction}
+
+# 修正対象の抜粋（${ext}・既に過去の指示が反映済みの最新状態）
+${selectedText}`;
+    } else {
+      prompt = `あなたは熟練のソフトウェアエンジニアです。以下のファイル（${filePath || "unknown"}）の内容を、ユーザーの指示に従って修正してください。
+${historyBlock}
+# ルール
+- 出力は修正後のファイル内容全体のみとしてください。説明文・前置き・コードブロックの\`\`\`は一切付けないでください。
+- 指示に関係のない箇所は変更しないでください。
+- ファイル全体を省略せず、修正後の完全な内容を出力してください。
+- 「今回の指示」のみを適用してください。以前の指示は既に反映済みの前提のコードが渡されています。
+
+# 今回の指示
+${instruction}
+
+# 元のファイル内容（${ext}・既に過去の指示が反映済みの最新状態）
+${content ?? ""}`;
+    }
+
+    // 入力の長さに応じて max_tokens を見積もる（出力は元ファイル＋多少の増分と想定）
+    const srcLen = hasSelection ? selectedText.length : (content || "").length;
+    let maxTokens = Math.min(6000, Math.max(800, Math.ceil(srcLen / 1.5) + 800));
+
+    async function callOnce(model, tokens) {
+      return openai.chat.completions.create({
+        model,
+        messages: [{ role: "user", content: prompt }],
+        max_tokens: tokens,
+        temperature: 0.2,
+      });
+    }
+
+    let resp = null;
+    let usedModel = null;
+    let lastErr = null;
+    for (const model of candidateModels) {
+      let tokens = maxTokens;
+      try {
+        resp = await callOnce(model, tokens);
+        const choice = resp && resp.choices && resp.choices[0];
+        const text = (choice && choice.message && choice.message.content) || "";
+        if (!text.trim()) {
+          // 推論系モデルなどで本文が空になるケース（reasoningトークンのみ消費）は失敗扱いにして次を試す
+          console.warn(
+            `[tasks] ai-edit model "${model}" returned empty content (finish_reason=${choice && choice.finish_reason}), trying next`,
+          );
+          resp = null;
+          continue;
+        }
+        usedModel = model;
+        break;
+      } catch (e) {
+        lastErr = e;
+        const msg = (e && e.message) || "";
+        // クレジット不足 (402) の場合は利用可能トークン数まで縮小して同モデルで再試行
+        const m = msg.match(/can only afford (\d+) tokens/);
+        if (m) {
+          const affordable = Math.max(200, parseInt(m[1], 10) - 50);
+          if (affordable < tokens) {
+            try {
+              const r2 = await callOnce(model, affordable);
+              const text2 = (r2 && r2.choices && r2.choices[0] && r2.choices[0].message && r2.choices[0].message.content) || "";
+              if (text2.trim()) {
+                resp = r2;
+                usedModel = model;
+                break;
+              }
+            } catch (e2) {
+              lastErr = e2;
+            }
+          }
+        }
+        // それでも失敗した場合は次の無料モデルへフォールバック
+        console.warn(`[tasks] ai-edit model "${model}" failed, trying next:`, msg);
+      }
+    }
+    if (!resp)
+      throw lastErr || new Error("試した全てのAIモデルが空の応答を返しました（推論モデルがトークンを使い切った可能性があります）。しばらくしてから再試行してください。");
+
+    let result = (resp.choices[0].message.content || "").trim();
+    // コードブロックで囲まれていた場合は除去
+    result = result
+      .replace(/^```[a-zA-Z0-9_-]*\n/, "")
+      .replace(/\n```\s*$/, "");
+    if (!result)
+      return res.json({ ok: false, error: "AIから有効な修正案が得られませんでした" });
+
+    // ── 簡易静的解析（構文チェック） ──
+    // 選択範囲のみの修正の場合、抜粋単体では構文的に不完全なことが多いためスキップする
+    const lintWarnings = [];
+    if (!hasSelection) {
+      try {
+        if (/^(m?js|cjs|jsx|ts|tsx)$/i.test(ext)) {
+          try {
+            // eslint があれば利用、なければ Node の構文チェックのみ
+            const { Linter } = require("eslint");
+            const linter = new Linter();
+            const messages = linter.verify(result, {
+              parserOptions: { ecmaVersion: 2022, sourceType: "module" },
+              rules: {},
+            });
+            messages
+              .filter((m) => m.severity === 2)
+              .forEach((m) =>
+                lintWarnings.push(`[行${m.line}] ${m.message}`),
+              );
+          } catch (eslintErr) {
+            // eslint 未導入時は vm での簡易構文チェックにフォールバック
+            try {
+              new (require("vm").Script)(result, { filename: filePath || "ai-edit.js" });
+            } catch (syntaxErr) {
+              lintWarnings.push(`構文エラーの可能性: ${syntaxErr.message}`);
+            }
+          }
+        } else if (ext === "json") {
+          try {
+            JSON.parse(result);
+          } catch (jsonErr) {
+            lintWarnings.push(`JSON構文エラー: ${jsonErr.message}`);
+          }
+        }
+      } catch (lintErr) {
+        console.warn("[tasks] ai-edit static analysis skipped:", lintErr.message);
+      }
+    }
+
+    res.json({
+      ok: true,
+      content: result,
+      warnings: lintWarnings,
+      model: usedModel,
+      mode: hasSelection ? "selection" : "full",
+      selStart: hasSelection ? selStart : undefined,
+      selEnd: hasSelection ? selEnd : undefined,
+    });
+  } catch (err) {
+    console.error("[tasks] POST github-code/ai-edit error:", err);
+    const msg = (err && err.message) || "不明なエラー";
+    const friendly = /can only afford|more credits/i.test(msg)
+      ? "無料モデルも含めて全て失敗しました。しばらく時間をおいて再試行するか、修正範囲を小さくしてください。"
+      : msg;
+    res.json({
+      ok: false,
+      error: `AI修正に失敗しました: ${friendly}`,
+    });
+  }
+});
+

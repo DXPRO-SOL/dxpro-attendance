@@ -19,10 +19,28 @@ const {
   CallSummary,
   Stamp,
   Notification,
+  GithubLink,
+  UserTaskConfig,
 } = require("../models");
 const { GridFSBucket } = require("mongodb");
 const { renderPage } = require("../lib/renderPage");
 const { t } = require("../lib/i18n");
+const { decrypt } = require("../lib/integrations");
+
+// ─────────────────────────────────────────────────────────────
+// GitHub連携ルーム用: 紐づくGitHubアカウントのアクセストークンを取得
+// ─────────────────────────────────────────────────────────────
+async function getGithubCfgForLink(link) {
+  if (!link || !link.createdBy) return null;
+  const cfg = await UserTaskConfig.findOne({
+    service: "github",
+    userId: link.createdBy,
+  }).lean();
+  if (!cfg) return null;
+  return {
+    accessToken: cfg.accessToken ? decrypt(cfg.accessToken) : "",
+  };
+}
 
 const UPLOAD_DIR = path.join(__dirname, "../uploads/chat");
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -684,7 +702,7 @@ router.get("/chat/room/:roomId", requireLogin, async (req, res) => {
       },
       { $push: { readBy: { userId: myId, readAt: new Date() } } },
     );
-    const [messages, myEmp, cu, sideData, memberUsers, memberEmps] =
+    const [messages, myEmp, cu, sideData, memberUsers, memberEmps, githubLinkDoc] =
       await Promise.all([
         ChatMessage.find({ roomId: room._id })
           .sort({ createdAt: -1 })
@@ -700,6 +718,7 @@ router.get("/chat/room/:roomId", requireLogin, async (req, res) => {
         Employee.find({ userId: { $in: room.members } })
           .select("userId name department photo")
           .lean(),
+        GithubLink.findOne({ roomId: room._id }).lean().catch(() => null),
       ]);
     const memEmpMap = {};
     memberEmps.forEach((e) => {
@@ -711,6 +730,17 @@ router.get("/chat/room/:roomId", requireLogin, async (req, res) => {
     }));
     const myName = myEmp ? myEmp.name : req.session.username;
     const hasMore = messages.length === 100;
+    const githubLink = githubLinkDoc
+      ? {
+          owner: githubLinkDoc.owner,
+          repo: githubLinkDoc.repo,
+          number: githubLinkDoc.number,
+          type: githubLinkDoc.type,
+          title: githubLinkDoc.title,
+          url: `https://github.com/${githubLinkDoc.owner}/${githubLinkDoc.repo}/issues/${githubLinkDoc.number}`,
+          taskUrl: `/tasks/github/${githubLinkDoc.number}`,
+        }
+      : null;
     renderPage(
       req,
       res,
@@ -731,6 +761,7 @@ router.get("/chat/room/:roomId", requireLogin, async (req, res) => {
         members,
         messages,
         hasMore,
+        githubLink,
         ...sideData,
       }),
     );
@@ -799,6 +830,79 @@ router.get("/api/chat/messages", requireLogin, async (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
+
+// ─────────────────────────────────────────────────────────────
+// POST /api/chat/message/:id/send-to-github
+// チャットメッセージをGitHub Issue/PRへコメントとして投稿
+// （GitHub連携ルーム内のメッセージのみ対象）
+// ─────────────────────────────────────────────────────────────
+router.post(
+  "/api/chat/message/:id/send-to-github",
+  requireLogin,
+  async (req, res) => {
+    try {
+      const msg = await ChatMessage.findById(req.params.id).lean();
+      if (!msg) return res.status(404).json({ error: "メッセージが見つかりません" });
+      if (!msg.roomId)
+        return res
+          .status(400)
+          .json({ error: "グループチャットのメッセージのみ対応しています" });
+      const link = await GithubLink.findOne({ roomId: msg.roomId }).lean();
+      if (!link)
+        return res
+          .status(400)
+          .json({ error: "このルームはGitHubと連携していません" });
+      const cfg = await getGithubCfgForLink(link);
+      if (!cfg || !cfg.accessToken)
+        return res.status(400).json({
+          error:
+            "GitHub連携のアクセストークンが見つかりません（連携を開始したユーザーのGitHub設定を確認してください）",
+        });
+      if (msg.deleted || !msg.content || !msg.content.trim())
+        return res.status(400).json({ error: "投稿できる本文がありません" });
+
+      const senderEmp = await Employee.findOne({ userId: msg.fromUserId })
+        .select("name")
+        .lean()
+        .catch(() => null);
+      const senderUser = senderEmp
+        ? null
+        : await User.findById(msg.fromUserId).select("username").lean().catch(() => null);
+      const senderName = senderEmp
+        ? senderEmp.name
+        : senderUser
+          ? senderUser.username
+          : "NOKORIユーザー";
+
+      const body = `💬 **${senderName}**（NOKORIチャットより）\n\n${msg.content}`;
+      const r = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(link.owner)}/${encodeURIComponent(link.repo)}/issues/${link.number}/comments`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${cfg.accessToken}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "dxpro-attendance",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ body }),
+        },
+      );
+      if (!r.ok) {
+        const txt = await r.text().catch(() => "");
+        return res.status(400).json({
+          error: `GitHub API エラー (${r.status}): ${txt.substring(0, 200)}`,
+        });
+      }
+      const comment = await r.json().catch(() => ({}));
+      res.json({ ok: true, url: comment.html_url || "" });
+    } catch (e) {
+      console.error("[chat] send-to-github error:", e);
+      res.status(500).json({ error: e.message });
+    }
+  },
+);
 
 // チャット未読件数（トップバーバッジ用）
 router.get("/api/chat/unread-count", requireLogin, async (req, res) => {
@@ -1966,6 +2070,7 @@ function buildPage(data) {
       roomName: data.roomName,
       isRoomAdmin: data.isRoomAdmin,
       hasMore: !!data.hasMore,
+      githubLink: data.githubLink || null,
       members: (data.members || []).map((m) => ({
         _id: String(m._id),
         username: m.username,
@@ -2258,7 +2363,17 @@ function buildMainHtml(data) {
                 <button class="sc-hd-btn sc-call-btn" onclick="chatApp.doStartGroupCall()" title="グループ通話"><i class="fa-solid fa-phone"></i></button>
                 <div class="sc-hd-search"><i class="fa-solid fa-magnifying-glass"></i><input type="text" id="msg-search" placeholder="検索..." oninput="chatApp.filterMessages(this.value)"></div>
             </div>
-        </div>`
+        </div>
+        ${
+          data.githubLink
+            ? `<div class="sc-gh-banner">
+                 <i class="fa-brands fa-github"></i>
+                 <span>${escHtml(data.githubLink.owner)}/${escHtml(data.githubLink.repo)} #${data.githubLink.number} ${escHtml(data.githubLink.title || "")}</span>
+                 <a href="${escHtml(data.githubLink.taskUrl)}" class="sc-gh-banner-btn"><i class="fa-solid fa-list-check"></i> タスク詳細</a>
+                 <a href="${escHtml(data.githubLink.url)}" target="_blank" rel="noopener noreferrer" class="sc-gh-banner-btn"><i class="fa-solid fa-arrow-up-right-from-square"></i> GitHubで開く</a>
+               </div>`
+            : ""
+        }`
     : `<div class="sc-main-hd">
             <div class="sc-hd-left"><button class="sc-mobile-back" onclick="openChatSidebar()" title="チャンネル一覧"><i class="fa-solid fa-bars"></i></button><div class="sc-av-wrap"><div class="sc-av sc-av-target">${avatarInner(
               data.targetName,
@@ -2557,6 +2672,11 @@ function buildMessagesHtml(data) {
         ? '<button class="sc-tb sc-tb-del" onclick="chatApp.deleteMsg(\'' +
           m._id +
           '\')" title="削除">🗑</button>'
+        : "") +
+      (data.githubLink
+        ? '<button class="sc-tb sc-tb-gh" onclick="chatApp.sendToGithub(\'' +
+          m._id +
+          '\')" title="このメッセージをGitHubにコメント投稿"><i class="fa-brands fa-github"></i></button>'
         : "") +
       "</div>";
     if (isCont) {
@@ -3033,6 +3153,13 @@ html, body { overflow: hidden !important; }
 .sc-hd-actions{display:flex;align-items:center;gap:4px}
 .sc-hd-btn{width:34px;height:34px;border:none;background:transparent;border-radius:var(--radius-sm);cursor:pointer;color:var(--c-text-secondary);font-size:.875rem;display:flex;align-items:center;justify-content:center;transition:.15s}
 .sc-hd-btn:hover{background:var(--c-main-surface);color:var(--c-text-primary)}
+.sc-gh-banner{display:flex;align-items:center;gap:10px;padding:8px 20px;background:#f6f8fa;border-bottom:1px solid var(--c-border);font-size:.8rem;color:#24292f;flex-wrap:wrap}
+.sc-gh-banner i.fa-brands{font-size:1rem}
+.sc-gh-banner span{flex:1;min-width:120px;font-weight:600}
+.sc-gh-banner-btn{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:6px;font-size:.75rem;font-weight:600;text-decoration:none;background:#24292f;color:#fff;white-space:nowrap}
+.sc-gh-banner-btn:hover{background:#1b1f23;color:#fff}
+.sc-tb-gh{color:#24292f!important}
+.sc-tb-gh:hover{background:#eef1f4!important}
 .sc-hd-search{display:flex;align-items:center;gap:6px;background:var(--c-main-surface);border:1px solid var(--c-border);border-radius:var(--radius-md);padding:5px 10px;transition:.2s}
 .sc-hd-search:focus-within{border-color:var(--c-accent);box-shadow:0 0 0 3px rgba(99,102,241,.1)}
 .sc-hd-search i{color:var(--c-text-muted);font-size:.75rem}

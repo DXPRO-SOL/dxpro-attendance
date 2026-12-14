@@ -24,6 +24,7 @@
   // Room用
   const ROOM_ID = C.roomId || null;
   const ROOM_NAME = C.roomName || "";
+  const ROOM_GITHUB_LINK = C.githubLink || null;
   let ROOM_MEMBERS = C.members || [];
 
   // ── @メンション候補 ──────────────────────────────────────
@@ -621,8 +622,37 @@
           msgId +
           '\')" title="削除">🗑</button>'
         : "") +
+      (ROOM_GITHUB_LINK
+        ? '<button class="sc-tb sc-tb-gh" onclick="chatApp.sendToGithub(\'' +
+          msgId +
+          '\')" title="このメッセージをGitHubにコメント投稿"><i class="fa-brands fa-github"></i></button>'
+        : "") +
       "</div>"
     );
+  }
+
+  // ── チャットメッセージをGitHub Issue/PRへコメント投稿 ──────────
+  function sendToGithub(msgId) {
+    if (!ROOM_GITHUB_LINK) return;
+    const btn = document.querySelector(
+      '.sc-tb-gh[onclick*="' + msgId + '"]',
+    );
+    if (btn) btn.disabled = true;
+    fetch("/api/chat/message/" + msgId + "/send-to-github", {
+      method: "POST",
+    })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.ok) {
+          alert("✅ GitHubへ投稿しました" + (d.url ? "\n" + d.url : ""));
+        } else {
+          alert("❌ 投稿に失敗しました: " + (d.error || "不明なエラー"));
+        }
+      })
+      .catch((e) => alert("❌ 通信エラー: " + e.message))
+      .finally(() => {
+        if (btn) btn.disabled = false;
+      });
   }
 
   function buildAttachHtml(attachments, msgId) {
@@ -4582,6 +4612,7 @@
     cancelReply,
     startEdit,
     deleteMsg,
+    sendToGithub,
     toggleReact,
     toggleStampReact,
     pickEmoji,

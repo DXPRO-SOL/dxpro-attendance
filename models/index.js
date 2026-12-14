@@ -1660,6 +1660,31 @@ const PollSchema = new mongoose.Schema(
 );
 const Poll = mongoose.model("Poll", PollSchema);
 
+// ─── GitHub Issue/PR ↔ チャットルーム 連携 ──────────────────────────────
+const GithubLinkSchema = new mongoose.Schema(
+  {
+    owner: { type: String, required: true },
+    repo: { type: String, required: true },
+    number: { type: Number, required: true },
+    type: { type: String, enum: ["issue", "pr"], default: "issue" },
+    title: { type: String, default: "" },
+    roomId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ChatRoom",
+      default: null,
+    },
+    kanbanTaskId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "KanbanTask",
+      default: null,
+    },
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  },
+  { timestamps: true },
+);
+GithubLinkSchema.index({ owner: 1, repo: 1, number: 1 }, { unique: true });
+const GithubLink = mongoose.model("GithubLink", GithubLinkSchema);
+
 module.exports = {
   ChatRoom,
   ChatMessage,
@@ -1707,6 +1732,7 @@ module.exports = {
   KanbanBoard,
   KanbanTask,
   Poll,
+  GithubLink,
 };
 
 // ═══════════════════════════════════════════════════════════════
