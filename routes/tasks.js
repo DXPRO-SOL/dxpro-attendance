@@ -14,6 +14,7 @@ const {
   GithubLink,
   ChatRoom,
   ChatMessage,
+  AiUsageLog,
 } = require("../models");
 const { requireLogin } = require("../middleware/auth");
 const { encrypt, decrypt } = require("../lib/integrations");
@@ -5367,6 +5368,7 @@ router.get("/tasks/github-code", requireLogin, async (req, res) => {
           <form id="ghcCommitForm">
             <div class="ghc-ai-box">
               <label class="ghc-branch-label" style="margin-top:0"><i class="fa-solid fa-wand-magic-sparkles" style="color:#7c3aed;margin-right:4px"></i>AIにコードの修正を会話形式で依頼できます（例: "エラーハンドリングを追加して" → "もう少しシンプルにして"）<br><span style="font-weight:400;color:#7c3aed">※ファイルが大きい場合は、エディタ内で修正したい箇所を選択してから実行すると確実です（選択範囲のみ修正）</span></label>
+              <div id="ghcAiUsageBar" class="ghc-ai-usage-bar"></div>
               <div id="ghcAiChat" class="ghc-ai-chat"></div>
               <div class="ghc-ai-input-row">
                 <textarea id="ghcAiPrompt" class="ghc-input ghc-ai-textarea" placeholder="修正内容を日本語で指示してください...（Enterで送信 / Shift+Enterで改行）" rows="2"></textarea>
@@ -5438,6 +5440,12 @@ router.get("/tasks/github-code", requireLogin, async (req, res) => {
 .ghc-close:hover { background:#f1f5f9; }
 .ghc-code-wrap { display:flex; border:1px solid #e2e8f0; border-radius:8px; overflow:hidden; background:#0f172a; }
 .ghc-ai-box { background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; padding:12px 14px; margin-bottom:12px; }
+.ghc-ai-usage-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; font-size:12px; color:#6b21a8; margin:6px 0 10px; }
+.ghc-ai-usage-bar .ghc-ai-usage-badge { background:#f3e8ff; border:1px solid #e9d5ff; border-radius:999px; padding:2px 10px; }
+.ghc-ai-usage-bar .ghc-ai-usage-link { background:none; border:none; color:#7c3aed; text-decoration:underline; cursor:pointer; font-size:12px; padding:0; }
+.ghc-ai-usage-table { width:100%; border-collapse:collapse; font-size:13px; margin-top:8px; }
+.ghc-ai-usage-table th, .ghc-ai-usage-table td { border-bottom:1px solid #e2e8f0; padding:6px 8px; text-align:left; }
+.ghc-ai-usage-table th { color:#64748b; font-weight:600; }
 .ghc-ai-textarea { resize:vertical; font-family:inherit; }
 .ghc-ai-btn { background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:9px 16px; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; align-self:flex-end; }
 .ghc-ai-btn:hover { background:#6d28d9; }
@@ -5544,7 +5552,7 @@ document.addEventListener('DOMContentLoaded', function(){
         listEl.innerHTML = d.branches.map(function(b){
           var isProtected = PROTECTED.indexOf(b) !== -1;
           return '<div class="ghc-branch-item"><span>' + b + (isProtected ? '<span class="ghc-protected-tag">保護</span>' : '') + '</span>' +
-            '<button class="ghc-branch-del" ' + (isProtected ? 'disabled' : '') + ' onclick="ghcDeleteBranch(\\'' + b + '\\')">削除</button></div>';
+            '<button class="ghc-branch-del" ' + (isProtected ? 'disabled' : '') + ' onclick="ghcDeleteBranch(\'' + b + '\')">削除</button></div>';
         }).join('');
       })
       .catch(function(e){ listEl.innerHTML = '❌ ' + e.message; });
@@ -5627,6 +5635,51 @@ document.addEventListener('DOMContentLoaded', function(){
   if (ghcBranchSel) ghcBranchSel.addEventListener('change', renderStats);
   renderGutter();
   renderStats();
+
+  // ── AI利用状況（トークン使用量・質問回数）の表示 ──
+  function ghcAiUsageEscape(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+      return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c];
+    });
+  }
+  window.__ghcAiUsageData = null;
+  function loadAiUsage() {
+    var bar = document.getElementById('ghcAiUsageBar');
+    if (!bar) return;
+    fetch('/tasks/github-code/ai-usage').then(function(r){ return r.json(); }).then(function(d){
+      if (!d.ok) return;
+      window.__ghcAiUsageData = d;
+      var html = '<span class="ghc-ai-usage-badge">あなたの質問回数: ' + (d.mine.count||0) + ' 回</span>' +
+        '<span class="ghc-ai-usage-badge">使用トークン合計: ' + (d.mine.totalTokens||0) + '</span>';
+      if (d.isAdmin) {
+        html += '<button type="button" class="ghc-ai-usage-link" onclick="ghcShowAiUsageModal()"><i class="fa-solid fa-chart-column"></i> ユーザー別利用状況を見る</button>';
+      }
+      bar.innerHTML = html;
+    }).catch(function(){});
+  }
+  window.ghcShowAiUsageModal = function() {
+    var d = window.__ghcAiUsageData;
+    if (!d) return;
+    var rows = (d.byUser || []).map(function(u){
+      return '<tr><td>' + ghcAiUsageEscape(u.username) + '</td><td>' + ghcAiUsageEscape(u.email) + '</td><td>' + u.count + ' 回</td><td>' + u.totalTokens + '</td><td>' + (u.lastUsedAt ? new Date(u.lastUsedAt).toLocaleString('ja-JP') : '') + '</td></tr>';
+    }).join('');
+    var body = '<table class="ghc-ai-usage-table"><thead><tr><th>ユーザー</th><th>メール</th><th>質問回数</th><th>合計トークン</th><th>最終利用</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="5" style="color:#94a3b8">まだ利用履歴がありません</td></tr>') + '</tbody></table>';
+    var modal = document.getElementById('ghcAiUsageModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'ghcAiUsageModal';
+      modal.className = 'ghc-diff-modal';
+      modal.innerHTML = '<div class="ghc-diff-box" style="max-width:760px">' +
+        '<div class="ghc-diff-head"><strong><i class="fa-solid fa-chart-column" style="margin-right:6px"></i>AI利用状況（ユーザー別）</strong>' +
+        '<button type="button" class="ghc-close" onclick="document.getElementById(\'ghcAiUsageModal\').style.display=\'none\'">✕ 閉じる</button></div>' +
+        '<div id="ghcAiUsageModalBody" style="padding:16px 20px;max-height:70vh;overflow:auto"></div></div>';
+      document.body.appendChild(modal);
+    }
+    document.getElementById('ghcAiUsageModalBody').innerHTML = body;
+    modal.style.display = 'flex';
+  };
+  loadAiUsage();
 
   // 簡易LCSベースの行差分
   function diffLines(oldText, newText) {
@@ -5802,6 +5855,16 @@ document.addEventListener('DOMContentLoaded', function(){
         return;
       }
       __ghcAiHistory.push(instruction);
+      var modelTag = d.model ? ' <span style="color:#94a3b8;font-size:11px">(' + ghcAiEscape(d.model) + ')</span>' : '';
+      var tokenTag = (d.usage && d.usage.totalTokens) ? ' <span style="color:#94a3b8;font-size:11px">[' + d.usage.totalTokens + ' tokens]</span>' : '';
+      if (d.explain) {
+        // コード変更ではなく、質問への回答や「変更不要」の説明のみを返すケース
+        if (loadingEl) {
+          loadingEl.innerHTML = ghcAiEscape(d.message || '').replace(/\n/g, '<br>') + modelTag + tokenTag;
+        }
+        if (typeof loadAiUsage === 'function') loadAiUsage();
+        return;
+      }
       var pid = loadingId;
       __ghcAiProposals[pid] = {
         content: d.content,
@@ -5811,15 +5874,15 @@ document.addEventListener('DOMContentLoaded', function(){
         baseValue: baseValue,
         warnings: d.warnings || [],
       };
-      var modelTag = d.model ? ' <span style="color:#94a3b8;font-size:11px">(' + ghcAiEscape(d.model) + ')</span>' : '';
       var warnBadge = (d.warnings && d.warnings.length) ? ' ⚠️' : '';
       if (loadingEl) {
-        loadingEl.innerHTML = '修正案ができました' + warnBadge + modelTag +
+        loadingEl.innerHTML = '修正案ができました' + warnBadge + modelTag + tokenTag +
           '<div class="ghc-ai-msg-actions">' +
-          '<button type="button" class="ghc-ai-msg-link" onclick="ghcShowAiDiff(\\'' + pid + '\\')"><i class="fa-solid fa-code-compare"></i> 差分を確認して反映</button>' +
+          '<button type="button" class="ghc-ai-msg-link" onclick="ghcShowAiDiff(\'' + pid + '\')"><i class="fa-solid fa-code-compare"></i> 差分を確認して反映</button>' +
           '<span id="' + pid + '-status" style="font-size:11px;color:#94a3b8"></span>' +
           '</div>';
       }
+      if (typeof loadAiUsage === 'function') loadAiUsage();
     }).catch(function(e){
       ghcAiBtn.disabled = false;
       var loadingEl = document.getElementById(loadingId);
@@ -6009,6 +6072,65 @@ router.post("/tasks/github-code/commit", requireLogin, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────
+// GET /tasks/github-code/ai-usage - AIコード修正機能のトークン使用量・質問回数
+// 一般ユーザーは自分の集計のみ、管理者はユーザー別の一覧も取得できる
+// ─────────────────────────────────────────────────────────────
+router.get("/tasks/github-code/ai-usage", requireLogin, async (req, res) => {
+  try {
+    const myAgg = await AiUsageLog.aggregate([
+      { $match: { userId: new (require("mongoose").Types.ObjectId)(req.session.userId) } },
+      {
+        $group: {
+          _id: null,
+          count: { $sum: 1 },
+          totalTokens: { $sum: "$totalTokens" },
+        },
+      },
+    ]);
+    const mine = myAgg[0] || { count: 0, totalTokens: 0 };
+
+    let byUser = [];
+    const isAdmin = req.session.isAdmin || false;
+    if (isAdmin) {
+      const agg = await AiUsageLog.aggregate([
+        {
+          $group: {
+            _id: "$userId",
+            count: { $sum: 1 },
+            totalTokens: { $sum: "$totalTokens" },
+            lastUsedAt: { $max: "$createdAt" },
+          },
+        },
+        { $sort: { count: -1 } },
+      ]);
+      const userIds = agg.map((a) => a._id);
+      const users = await User.find({ _id: { $in: userIds } })
+        .select("username email")
+        .lean();
+      const userMap = new Map(users.map((u) => [String(u._id), u]));
+      byUser = agg.map((a) => ({
+        userId: String(a._id),
+        username: (userMap.get(String(a._id)) || {}).username || "(不明なユーザー)",
+        email: (userMap.get(String(a._id)) || {}).email || "",
+        count: a.count,
+        totalTokens: a.totalTokens,
+        lastUsedAt: a.lastUsedAt,
+      }));
+    }
+
+    res.json({
+      ok: true,
+      mine: { count: mine.count, totalTokens: mine.totalTokens },
+      isAdmin,
+      byUser,
+    });
+  } catch (err) {
+    console.error("[tasks] GET github-code/ai-usage error:", err);
+    res.json({ ok: false, error: "利用状況の取得に失敗しました" });
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
 // GET /tasks/github-code/branches - ブランチ一覧取得
 // ─────────────────────────────────────────────────────────────
 router.get("/tasks/github-code/branches", requireLogin, async (req, res) => {
@@ -6189,20 +6311,12 @@ router.post("/tasks/github-code/ai-edit", requireLogin, async (req, res) => {
       });
     }
 
-    const apiKey = process.env.OPENAI_API_KEY || process.env.OPENAI_DIRECT_KEY;
-    if (!apiKey)
-      return res.json({
-        ok: false,
-        error: "OPENAI_API_KEY が未設定です。.env にAPIキーを追加してください。",
-      });
-
     const { default: OpenAI } = require("openai");
-    const baseURL = process.env.OPENAI_BASE_URL;
-    const isOpenRouter = /openrouter\.ai/i.test(baseURL || "");
-    // コード修正専用に無料枠のモデルを優先使用（課金が発生しない運用にするため）
-    // OPENAI_CODE_MODEL が指定されていればそれを最優先で試す。
-    // 固定モデル名は提供終了で404になりやすいため、OpenRouterの最新モデル一覧から
-    // 「価格0円」のモデルを動的に取得し、それをメインの候補として使う。
+
+    // ── AIプロバイダ一覧を構築 ──────────────────────────────────
+    // 1) NVIDIA NIM（build.nvidia.com、無料枠が大きく永続的に使えるため最優先）
+    // 2) OpenRouter 無料モデル（動的取得）
+    // 3) 通常のOpenAI互換API（有料の可能性あり、最終フォールバック）
     const FALLBACK_FREE_MODELS = [
       "qwen/qwen-2.5-coder-32b-instruct:free",
       "deepseek/deepseek-chat-v3.1:free",
@@ -6210,25 +6324,86 @@ router.post("/tasks/github-code/ai-edit", requireLogin, async (req, res) => {
       "meta-llama/llama-3.1-8b-instruct:free",
       "mistralai/mistral-7b-instruct:free",
     ];
-    let candidateModels;
-    if (isOpenRouter) {
-      const dynamicFree = await getOpenRouterFreeModels();
-      const merged = [
-        process.env.OPENAI_CODE_MODEL,
-        ...dynamicFree,
-        ...FALLBACK_FREE_MODELS,
+    // NVIDIA が無料提供しているモデル群（integrate.api.nvidia.com）
+    // 注意: これらは全て「推論(reasoning)」モデルで、まず reasoning_content に
+    // 思考過程を出力してから本文(content)を出すため、max_tokens を十分大きく
+    // 取らないと reasoning だけで打ち切られ content が空になる点に注意。
+    const NVIDIA_FREE_MODELS = [
+      "z-ai/glm-5.3-flash",
+      "qwen/qwen4-35b-a3b",
+      "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "mistralai/mistral-large-4-1t-a52b",
+    ];
+
+    const providers = [];
+    const nvidiaKey = process.env.NVIDIA_API_KEY;
+    if (nvidiaKey) {
+      const nvModels = [
+        process.env.NVIDIA_CODE_MODEL,
+        ...NVIDIA_FREE_MODELS,
       ].filter(Boolean);
-      // 重複除去
-      candidateModels = [...new Set(merged)].slice(0, 12);
-    } else {
-      candidateModels = [process.env.OPENAI_MODEL || "gpt-4o-mini"];
+      providers.push({
+        name: "nvidia",
+        apiKey: nvidiaKey,
+        baseURL: process.env.NVIDIA_BASE_URL || "https://integrate.api.nvidia.com/v1",
+        models: [...new Set(nvModels)],
+      });
     }
-    const openai = new OpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) });
+    const openaiKey = process.env.OPENAI_API_KEY || process.env.OPENAI_DIRECT_KEY;
+    if (openaiKey) {
+      const baseURL = process.env.OPENAI_BASE_URL;
+      const isOpenRouter = /openrouter\.ai/i.test(baseURL || "");
+      if (isOpenRouter) {
+        const dynamicFree = await getOpenRouterFreeModels();
+        const merged = [
+          process.env.OPENAI_CODE_MODEL,
+          ...dynamicFree,
+          ...FALLBACK_FREE_MODELS,
+        ].filter(Boolean);
+        providers.push({
+          name: "openrouter",
+          apiKey: openaiKey,
+          baseURL,
+          models: [...new Set(merged)].slice(0, 12),
+        });
+      } else {
+        providers.push({
+          name: "openai",
+          apiKey: openaiKey,
+          baseURL,
+          models: [process.env.OPENAI_MODEL || "gpt-4o-mini"],
+        });
+      }
+    }
+    if (!providers.length)
+      return res.json({
+        ok: false,
+        error:
+          "AIのAPIキーが未設定です。.env に NVIDIA_API_KEY（推奨・無料）または OPENAI_API_KEY を追加してください。",
+      });
+
+    const clientCache = new Map();
+    function clientFor(p) {
+      if (!clientCache.has(p.name)) {
+        clientCache.set(
+          p.name,
+          new OpenAI({ apiKey: p.apiKey, ...(p.baseURL ? { baseURL: p.baseURL } : {}) }),
+        );
+      }
+      return clientCache.get(p.name);
+    }
+    // (provider, model) のペアを優先順に並べたフラットな候補リスト
+    const candidatePairs = [];
+    for (const p of providers) {
+      for (const m of p.models) candidatePairs.push({ provider: p, model: m });
+    }
 
     const ext = (filePath || "").split(".").pop() || "";
     const historyBlock = historyText
       ? `\n# これまでの会話での指示（新しい指示の意図を理解する参考情報。既に反映済みの可能性があります）\n${historyText}\n`
       : "";
+    const EXPLAIN_TAG = "###EXPLAIN###";
+    const explainRule = `- 「今回の指示」が質問・確認・理由の説明を求めるもの（例:「なぜ〜？」「〜はどういう意味？」「何を直せばいい？」「理由を教えて」など）で、具体的なコード修正を求めていない場合は、コードを一切変更せず、出力の先頭に必ず「${EXPLAIN_TAG}」と書き、その後に日本語で分かりやすく説明文のみを出力してください（コードやコードブロックは一切含めないでください）。`;
     let prompt;
     if (hasSelection) {
       // 選択範囲のみを渡し、その部分だけの修正後テキストを返してもらう（軽量・高速・無料枠で確実に収まる）
@@ -6239,6 +6414,8 @@ ${historyBlock}
 - 抜粋の前後にある他のコードとの整合性（インデント・構文）を保ってください。
 - 抜粋の範囲外は一切出力しないでください。
 - 「今回の指示」のみを適用してください。以前の指示は既に反映済みの前提のコードが渡されています。
+- 指示の意図が不明瞭、または変更すべき点が特に無い場合は、抜粋を一切変更せずそのまま出力してください（意味のない変更をしないでください）。
+${explainRule}
 
 # 今回の指示
 ${instruction}
@@ -6253,6 +6430,8 @@ ${historyBlock}
 - 指示に関係のない箇所は変更しないでください。
 - ファイル全体を省略せず、修正後の完全な内容を出力してください。
 - 「今回の指示」のみを適用してください。以前の指示は既に反映済みの前提のコードが渡されています。
+- 指示の意図が不明瞭、または変更すべき点が特に無い場合は、ファイルを一切変更せずそのまま出力してください（意味のない変更をしないでください）。
+${explainRule}
 
 # 今回の指示
 ${instruction}
@@ -6263,9 +6442,12 @@ ${content ?? ""}`;
 
     // 入力の長さに応じて max_tokens を見積もる（出力は元ファイル＋多少の増分と想定）
     const srcLen = hasSelection ? selectedText.length : (content || "").length;
-    let maxTokens = Math.min(6000, Math.max(800, Math.ceil(srcLen / 1.5) + 800));
+    // NVIDIAの推論モデルは reasoning_content に思考過程を書いてから本文を出すため、
+    // その分も見込んで余裕を持たせる（通常モデルにも問題ない範囲で引き上げ）
+    let maxTokens = Math.min(8000, Math.max(1500, Math.ceil(srcLen / 1.5) + 1200));
 
-    async function callOnce(model, tokens) {
+    async function callOnce(provider, model, tokens) {
+      const openai = clientFor(provider);
       return openai.chat.completions.create({
         model,
         messages: [{ role: "user", content: prompt }],
@@ -6276,22 +6458,24 @@ ${content ?? ""}`;
 
     let resp = null;
     let usedModel = null;
+    let usedProviderName = null;
     let lastErr = null;
-    for (const model of candidateModels) {
+    for (const { provider, model } of candidatePairs) {
       let tokens = maxTokens;
       try {
-        resp = await callOnce(model, tokens);
+        resp = await callOnce(provider, model, tokens);
         const choice = resp && resp.choices && resp.choices[0];
         const text = (choice && choice.message && choice.message.content) || "";
         if (!text.trim()) {
           // 推論系モデルなどで本文が空になるケース（reasoningトークンのみ消費）は失敗扱いにして次を試す
           console.warn(
-            `[tasks] ai-edit model "${model}" returned empty content (finish_reason=${choice && choice.finish_reason}), trying next`,
+            `[tasks] ai-edit model "${provider.name}/${model}" returned empty content (finish_reason=${choice && choice.finish_reason}), trying next`,
           );
           resp = null;
           continue;
         }
-        usedModel = model;
+        usedModel = `${provider.name}/${model}`;
+        usedProviderName = provider.name;
         break;
       } catch (e) {
         lastErr = e;
@@ -6302,11 +6486,12 @@ ${content ?? ""}`;
           const affordable = Math.max(200, parseInt(m[1], 10) - 50);
           if (affordable < tokens) {
             try {
-              const r2 = await callOnce(model, affordable);
+              const r2 = await callOnce(provider, model, affordable);
               const text2 = (r2 && r2.choices && r2.choices[0] && r2.choices[0].message && r2.choices[0].message.content) || "";
               if (text2.trim()) {
                 resp = r2;
-                usedModel = model;
+                usedModel = `${provider.name}/${model}`;
+                usedProviderName = provider.name;
                 break;
               }
             } catch (e2) {
@@ -6315,11 +6500,20 @@ ${content ?? ""}`;
           }
         }
         // それでも失敗した場合は次の無料モデルへフォールバック
-        console.warn(`[tasks] ai-edit model "${model}" failed, trying next:`, msg);
+        console.warn(`[tasks] ai-edit model "${provider.name}/${model}" failed, trying next:`, msg);
       }
     }
     if (!resp)
       throw lastErr || new Error("試した全てのAIモデルが空の応答を返しました（推論モデルがトークンを使い切った可能性があります）。しばらくしてから再試行してください。");
+
+    const usage = (resp && resp.usage) || {};
+    const tokenUsage = {
+      promptTokens: usage.prompt_tokens || 0,
+      completionTokens: usage.completion_tokens || 0,
+      totalTokens:
+        usage.total_tokens ||
+        (usage.prompt_tokens || 0) + (usage.completion_tokens || 0),
+    };
 
     let result = (resp.choices[0].message.content || "").trim();
     // コードブロックで囲まれていた場合は除去
@@ -6328,6 +6522,50 @@ ${content ?? ""}`;
       .replace(/\n```\s*$/, "");
     if (!result)
       return res.json({ ok: false, error: "AIから有効な修正案が得られませんでした" });
+
+    // 質問・確認への回答（コード変更なし）の場合は、説明文のみをそのまま返す
+    if (result.startsWith(EXPLAIN_TAG)) {
+      const explanation = result.slice(EXPLAIN_TAG.length).trim();
+      AiUsageLog.create({
+        userId: req.session.userId,
+        feature: "github-code-ai-edit",
+        provider: usedProviderName || "",
+        model: usedModel || "",
+        promptTokens: tokenUsage.promptTokens,
+        completionTokens: tokenUsage.completionTokens,
+        totalTokens: tokenUsage.totalTokens,
+        success: true,
+      }).catch((e) => console.warn("[tasks] AiUsageLog save failed:", e.message));
+      return res.json({
+        ok: true,
+        explain: true,
+        message: explanation || "(説明がありませんでした)",
+        model: usedModel,
+        usage: tokenUsage,
+      });
+    }
+
+    // ユーザーの選択/ファイル内容と全く同一（変更なし）の場合も、無意味な差分提示を避ける
+    const unchangedBase = hasSelection ? selectedText : (content ?? "");
+    if (result === unchangedBase) {
+      AiUsageLog.create({
+        userId: req.session.userId,
+        feature: "github-code-ai-edit",
+        provider: usedProviderName || "",
+        model: usedModel || "",
+        promptTokens: tokenUsage.promptTokens,
+        completionTokens: tokenUsage.completionTokens,
+        totalTokens: tokenUsage.totalTokens,
+        success: true,
+      }).catch((e) => console.warn("[tasks] AiUsageLog save failed:", e.message));
+      return res.json({
+        ok: true,
+        explain: true,
+        message: "現在のコードに特に変更すべき点は見つかりませんでした。より具体的に修正内容を指示していただくと、的確な修正案を出せます。",
+        model: usedModel,
+        usage: tokenUsage,
+      });
+    }
 
     // ── 簡易静的解析（構文チェック） ──
     // 選択範囲のみの修正の場合、抜粋単体では構文的に不完全なことが多いためスキップする
@@ -6368,11 +6606,24 @@ ${content ?? ""}`;
       }
     }
 
+    // ── 利用ログの記録（トークン使用量・ユーザー別質問回数の集計用） ──
+    AiUsageLog.create({
+      userId: req.session.userId,
+      feature: "github-code-ai-edit",
+      provider: usedProviderName || "",
+      model: usedModel || "",
+      promptTokens: tokenUsage.promptTokens,
+      completionTokens: tokenUsage.completionTokens,
+      totalTokens: tokenUsage.totalTokens,
+      success: true,
+    }).catch((e) => console.warn("[tasks] AiUsageLog save failed:", e.message));
+
     res.json({
       ok: true,
       content: result,
       warnings: lintWarnings,
       model: usedModel,
+      usage: tokenUsage,
       mode: hasSelection ? "selection" : "full",
       selStart: hasSelection ? selStart : undefined,
       selEnd: hasSelection ? selEnd : undefined,

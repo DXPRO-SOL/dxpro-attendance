@@ -1685,6 +1685,22 @@ const GithubLinkSchema = new mongoose.Schema(
 GithubLinkSchema.index({ owner: 1, repo: 1, number: 1 }, { unique: true });
 const GithubLink = mongoose.model("GithubLink", GithubLinkSchema);
 
+// ─── AIコード修正機能の利用ログ（トークン使用量・ユーザー別質問回数の集計用） ───
+const AiUsageLogSchema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    feature: { type: String, default: "github-code-ai-edit" }, // 将来の他機能向け拡張用
+    provider: { type: String, default: "" }, // nvidia / openrouter / openai
+    model: { type: String, default: "" },
+    promptTokens: { type: Number, default: 0 },
+    completionTokens: { type: Number, default: 0 },
+    totalTokens: { type: Number, default: 0 },
+    success: { type: Boolean, default: true },
+  },
+  { timestamps: true },
+);
+const AiUsageLog = mongoose.model("AiUsageLog", AiUsageLogSchema);
+
 module.exports = {
   ChatRoom,
   ChatMessage,
@@ -1733,6 +1749,7 @@ module.exports = {
   KanbanTask,
   Poll,
   GithubLink,
+  AiUsageLog,
 };
 
 // ═══════════════════════════════════════════════════════════════
