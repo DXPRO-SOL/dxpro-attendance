@@ -103,6 +103,12 @@ function avatarInner(name, photo) {
   return String(name || "?").charAt(0).toUpperCase();
 }
 
+// アバターをクリック可能にする属性（プロフィールポップオーバー表示用）
+function avatarClickAttrs(userId) {
+  if (!userId) return "";
+  return ` data-uid="${userId}" onclick="chatApp.showProfilePopover(event,'${userId}')" style="cursor:pointer"`;
+}
+
 function escHtml(s) {
   return String(s || "")
     .replace(/&/g, "&amp;")
@@ -623,6 +629,38 @@ router.get("/chat", requireLogin, async (req, res) => {
   } catch (e) {
     console.error("[chat/home]", e);
     res.status(500).send("エラー");
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// GET /chat/api/profile/:userId - アバタークリック時のプロフィールポップオーバー用
+// ─────────────────────────────────────────────────────────────
+router.get("/chat/api/profile/:userId", requireLogin, async (req, res) => {
+  try {
+    const targetId = req.params.userId;
+    if (!mongoose.Types.ObjectId.isValid(targetId)) {
+      return res.json({ ok: false, error: "不正なユーザーIDです" });
+    }
+    const [user, emp] = await Promise.all([
+      User.findById(targetId).select("username chatStatus email").lean(),
+      Employee.findOne({ userId: targetId })
+        .select("name department position photo email employeeId")
+        .lean(),
+    ]);
+    if (!user) return res.json({ ok: false, error: "ユーザーが見つかりません" });
+    res.json({
+      ok: true,
+      userId: String(targetId),
+      name: (emp && emp.name) || user.username,
+      department: (emp && emp.department) || "",
+      position: (emp && emp.position) || "",
+      photo: (emp && emp.photo) || "",
+      email: (emp && emp.email) || user.email || "",
+      status: user.chatStatus || "offline",
+    });
+  } catch (e) {
+    console.error("[chat/api/profile]", e);
+    res.json({ ok: false, error: "取得に失敗しました" });
   }
 });
 
@@ -2100,7 +2138,7 @@ ${buildCallOverlay()}
 <script type="application/json" id="sc-init">${JSON.stringify(clientData)}</script>
 <script src="/socket.io/socket.io.js"></script>
 <script src="/call-sounds.js"></script>
-<script src="/chat-app.js?v=25"></script>
+<script src="/chat-app.js?v=26"></script>
 <script>
 function openChatSidebar(){
   document.querySelector('.sc-side').classList.add('mobile-open');
@@ -2143,7 +2181,7 @@ function buildSidebarHtml(d) {
             : "";
           const active = mode === "dm" && String(u._id) === targetId;
           return `<a href="/chat/dm/${u._id}" class="sc-nav-row${active ? " active" : ""}" data-userid="${u._id}">
-            <div class="sc-av-wrap sm"><div class="sc-av sm">${avatarInner(name, u.emp && u.emp.photo)}</div>
+            <div class="sc-av-wrap sm"><div class="sc-av sm"${avatarClickAttrs(u._id)}>${avatarInner(name, u.emp && u.emp.photo)}</div>
             <span class="sc-pip ${STATUS_CLS[u.chatStatus || "offline"]}" data-uid="${u._id}"></span></div>
             <div class="sc-nav-info"><span class="sc-nav-name">${escHtml(name)}</span>
             <span class="sc-nav-sub">${dept ? escHtml(dept) : preview}</span></div>
@@ -2214,7 +2252,7 @@ function buildMainHtml(data) {
           ? `<span class="ch-badge">${u.unread}</span>`
           : "";
         return `<a href="/chat/dm/${u._id}" class="ch-card">
-                <div class="ch-av-wrap"><div class="ch-av">${avatarInner(name, u.emp && u.emp.photo)}</div><span class="ch-pip ${pip}"></span></div>
+                <div class="ch-av-wrap"><div class="ch-av"${avatarClickAttrs(u._id)}>${avatarInner(name, u.emp && u.emp.photo)}</div><span class="ch-pip ${pip}"></span></div>
                 <div class="ch-info">
                     <div class="ch-name">${escHtml(name)}${dept ? `<span class="ch-dept">${escHtml(dept)}</span>` : ""}</div>
                     <div class="ch-preview">${preview}</div>
@@ -2251,7 +2289,7 @@ function buildMainHtml(data) {
           .map((u) => {
             const name = u.emp ? u.emp.name : u.username;
             return `<a href="/chat/dm/${u._id}" class="ch-online-chip" title="${escHtml(name)}">
-                <div class="ch-av sm">${avatarInner(name, u.emp && u.emp.photo)}</div>
+                <div class="ch-av sm"${avatarClickAttrs(u._id)}>${avatarInner(name, u.emp && u.emp.photo)}</div>
                 <span>${escHtml(name)}</span>
             </a>`;
           })
@@ -2375,7 +2413,7 @@ function buildMainHtml(data) {
             : ""
         }`
     : `<div class="sc-main-hd">
-            <div class="sc-hd-left"><button class="sc-mobile-back" onclick="openChatSidebar()" title="チャンネル一覧"><i class="fa-solid fa-bars"></i></button><div class="sc-av-wrap"><div class="sc-av sc-av-target">${avatarInner(
+            <div class="sc-hd-left"><button class="sc-mobile-back" onclick="openChatSidebar()" title="チャンネル一覧"><i class="fa-solid fa-bars"></i></button><div class="sc-av-wrap"><div class="sc-av sc-av-target"${avatarClickAttrs(data.targetId)}>${avatarInner(
               data.targetName,
               data.targetPhoto,
             )}</div>
@@ -2442,7 +2480,7 @@ function buildMainHtml(data) {
 
 function buildThreadStart(data) {
   if (data.mode === "dm") {
-    return `<div class="sc-thread-start"><div class="sc-av sc-av-lg sc-av-target">${avatarInner(data.targetName, data.targetPhoto)}</div>
+    return `<div class="sc-thread-start"><div class="sc-av sc-av-lg sc-av-target"${avatarClickAttrs(data.targetId)}>${avatarInner(data.targetName, data.targetPhoto)}</div>
         <div class="sc-thread-name">${escHtml(data.targetName || "")}</div>
         <div class="sc-thread-sub">${data.targetDept ? escHtml(data.targetDept) : ""}${data.targetPos ? " · " + escHtml(data.targetPos) : ""}</div>
         <p class="sc-thread-desc">${escHtml(data.targetName || "")} とのダイレクトメッセージです。</p></div>`;
@@ -2459,7 +2497,7 @@ function buildMemberPanel(data) {
       const name = m.emp ? m.emp.name : m.username;
       const dept = m.emp ? m.emp.department || "" : "";
       return `<div class="sc-member-row">
-            <div class="sc-av-wrap sm"><div class="sc-av sm">${avatarInner(name, m.emp && m.emp.photo)}</div>
+            <div class="sc-av-wrap sm"><div class="sc-av sm"${avatarClickAttrs(m._id)}>${avatarInner(name, m.emp && m.emp.photo)}</div>
             <span class="sc-pip ${STATUS_CLS[m.chatStatus || "offline"]}" data-uid="${m._id}"></span></div>
             <div class="sc-nav-info"><span class="sc-nav-name">${escHtml(name)}</span>${dept ? '<span class="sc-nav-sub">' + escHtml(dept) + "</span>" : ""}</div>
             ${data.isRoomAdmin && String(m._id) !== data.myId ? '<button class="sc-member-kick" onclick="chatApp.kickMember(\'' + m._id + "','" + escHtml(name) + '\')" title="除外">×</button>' : ""}
@@ -2474,16 +2512,19 @@ function buildMemberPanel(data) {
 }
 
 function buildMessagesHtml(data) {
-  const { messages, myId, myName, mode } = data;
+  const { messages, myId, myName, myPhoto, mode } = data;
   if (!messages || !messages.length) return "";
   const isRoom = mode === "room";
   const memberNameMap = {};
+  const memberPhotoMap = {};
   if (isRoom && data.members) {
     data.members.forEach((m) => {
       memberNameMap[String(m._id)] = m.emp ? m.emp.name : m.username;
+      memberPhotoMap[String(m._id)] = m.emp ? m.emp.photo || "" : "";
     });
   }
   memberNameMap[String(myId)] = myName;
+  memberPhotoMap[String(myId)] = myPhoto || "";
   // @メンション表示用の候補名一覧（スペース無し表記のバリアントも含める）
   const baseNames = isRoom
     ? [...new Set([...Object.values(memberNameMap), "全員"])].filter(Boolean)
@@ -2560,6 +2601,11 @@ function buildMessagesHtml(data) {
       : isMine
         ? myName
         : data.targetName;
+    const senderPhoto = isRoom
+      ? memberPhotoMap[String(m.fromUserId)] || ""
+      : isMine
+        ? myPhoto || ""
+        : data.targetPhoto || "";
     const initial = (senderName || "?").charAt(0).toUpperCase();
     const colorIdx = isMine
       ? 0
@@ -2598,8 +2644,10 @@ function buildMessagesHtml(data) {
         '">' +
         '<div class="sc-av sc-av-c' +
         colorIdx +
-        '">' +
-        initial +
+        '"' +
+        avatarClickAttrs(m.fromUserId) +
+        '>' +
+        avatarInner(senderName, senderPhoto) +
         "</div>" +
         '<div class="sc-msg-right"><div class="sc-msg-meta"><span class="sc-sender">' +
         escHtml(senderName) +
@@ -2712,8 +2760,10 @@ function buildMessagesHtml(data) {
         toolbar +
         '<div class="sc-av sc-av-c' +
         colorIdx +
-        '">' +
-        initial +
+        '"' +
+        avatarClickAttrs(m.fromUserId) +
+        '>' +
+        avatarInner(senderName, senderPhoto) +
         "</div>" +
         '<div class="sc-msg-right"><div class="sc-msg-meta"><span class="sc-sender">' +
         escHtml(senderName) +
@@ -3338,6 +3388,23 @@ html, body { overflow: hidden !important; }
 .sc-member-dept{font-size:.71rem;color:var(--c-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
 .sc-member-check{width:20px;height:20px;border:1.5px solid #d1d5db;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:.58rem;color:transparent;flex-shrink:0;transition:all .15s}
 .sc-member-row:has(.sc-member-cb:checked){background:rgba(99,102,241,.07);border-color:rgba(99,102,241,.3)}
+
+/* ── プロフィールポップオーバー（アバタークリック時） ── */
+.sc-profile-pop{position:fixed;z-index:9999;width:260px;background:#fff;border-radius:14px;box-shadow:0 12px 32px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08);border:1px solid #eee;overflow:hidden;font-size:.82rem;animation:scPopIn .12s ease-out}
+@keyframes scPopIn{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
+.sc-profile-pop-loading,.sc-profile-pop-err{padding:18px;text-align:center;color:#9ca3af;font-size:.82rem}
+.sc-profile-pop-hd{display:flex;align-items:center;gap:10px;padding:14px 16px 10px;background:linear-gradient(135deg,#f5f3ff,#eef2ff)}
+.sc-profile-pop-av{width:52px;height:52px;border-radius:50%;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font-size:1.2rem;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;overflow:hidden;box-shadow:0 2px 6px rgba(99,102,241,.3)}
+.sc-profile-pop-av img{width:100%;height:100%;object-fit:cover;display:block}
+.sc-profile-pop-id{min-width:0}
+.sc-profile-pop-name{font-weight:700;font-size:.95rem;color:#1f2937;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sc-profile-pop-status{display:flex;align-items:center;gap:5px;font-size:.74rem;color:#6b7280;margin-top:2px}
+.sc-profile-pop-body{padding:10px 16px}
+.sc-profile-pop-row{display:flex;align-items:center;gap:8px;font-size:.78rem;color:#4b5563;padding:4px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sc-profile-pop-row i{color:#9ca3af;width:14px;text-align:center;flex-shrink:0}
+.sc-profile-pop-actions{padding:0 16px 14px}
+.sc-profile-pop-btn{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:8px;border-radius:8px;background:#6366f1;color:#fff;font-size:.8rem;font-weight:600;text-decoration:none;transition:background .15s}
+.sc-profile-pop-btn:hover{background:#4f46e5}
 .sc-member-row:has(.sc-member-cb:checked) .sc-member-check{background:var(--c-accent);border-color:var(--c-accent);color:#fff}
 .sc-member-row:has(.sc-member-cb:checked) .sc-member-av{background:#4f46e5!important;color:#e0e7ff!important}
 .sc-btn-cancel{padding:8px 18px;border:1.5px solid var(--c-border);background:transparent;border-radius:var(--radius-md);cursor:pointer;font-size:.84rem;color:var(--c-text-secondary);transition:.15s;font-weight:500}

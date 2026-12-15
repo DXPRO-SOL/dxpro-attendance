@@ -109,6 +109,17 @@
     }
     return "";
   }
+  // アバターをクリック可能にする属性文字列（プロフィールポップオーバー表示用）
+  function avatarClickAttrs(userId) {
+    if (!userId) return "";
+    return (
+      ' data-uid="' +
+      esc(String(userId)) +
+      '" style="cursor:pointer" onclick="chatApp.showProfilePopover(event,\'' +
+      esc(String(userId)) +
+      "')\""
+    );
+  }
 
   let replyToId = null;
   let editingMsgId = null;
@@ -193,10 +204,13 @@
 
   // ── Socket イベント ───────────────────────────────────────
   socket.on("new_message", (msg) => {
+    // DM: 現在開いている相手(TARGET_ID)から自分(MY_ID)宛てのメッセージのみを反映する。
+    // 以前は msg.toUserId === MY_ID だけで判定していたため、別の相手から届いた
+    // メッセージが今開いている別のDM画面に誤って表示されるバグがあった。
     const relevantDM =
       MODE === "dm" &&
-      msg.fromUserId !== MY_ID &&
-      (msg.toUserId === MY_ID || msg.fromUserId === TARGET_ID);
+      msg.fromUserId === TARGET_ID &&
+      msg.toUserId === MY_ID;
     const relevantDMMy =
       MODE === "dm" && msg.fromUserId === MY_ID && msg.toUserId === TARGET_ID;
     const relevantRoom = MODE === "room" && msg.roomId === ROOM_ID;
@@ -469,7 +483,9 @@
       elS.innerHTML =
         '<div class="sc-av sc-av-c' +
         colorIdxS +
-        '">' +
+        '"' +
+        avatarClickAttrs(msg.fromUserId) +
+        '>' +
         avatarHtml(senderNameS, photoForUser(msg.fromUserId)) +
         "</div>" +
         '<div class="sc-msg-right"><div class="sc-msg-meta"><span class="sc-sender">' +
@@ -575,7 +591,9 @@
         toolbar +
         '<div class="sc-av sc-av-c' +
         colorIdx +
-        '">' +
+        '"' +
+        avatarClickAttrs(msg.fromUserId) +
+        '>' +
         avatarHtml(senderName, photoForUser(msg.fromUserId)) +
         "</div>" +
         '<div class="sc-msg-right"><div class="sc-msg-meta"><span class="sc-sender">' +
@@ -4604,9 +4622,133 @@
       .catch(() => setCsmStatus("コピーに失敗しました", "error"));
   }
 
+  // ── プロフィールポップオーバー（アバタークリック時） ─────────────
+  let profilePopoverEl = null;
+  let profilePopoverReqSeq = 0;
+
+  function closeProfilePopover() {
+    if (profilePopoverEl) {
+      profilePopoverEl.remove();
+      profilePopoverEl = null;
+    }
+    document.removeEventListener("click", onDocClickClosePopover, true);
+    window.removeEventListener("scroll", closeProfilePopover, true);
+  }
+
+  function onDocClickClosePopover(e) {
+    if (profilePopoverEl && !profilePopoverEl.contains(e.target)) {
+      closeProfilePopover();
+    }
+  }
+
+  function showProfilePopover(evt, userId) {
+    if (evt) {
+      evt.preventDefault();
+      evt.stopPropagation();
+    }
+    closeProfilePopover();
+    if (!userId) return;
+
+    const mySeq = ++profilePopoverReqSeq;
+    const x = evt ? evt.clientX : window.innerWidth / 2;
+    const y = evt ? evt.clientY : window.innerHeight / 2;
+
+    const pop = document.createElement("div");
+    pop.className = "sc-profile-pop";
+    pop.innerHTML =
+      '<div class="sc-profile-pop-loading">読み込み中...</div>';
+    document.body.appendChild(pop);
+    positionPopover(pop, x, y);
+    profilePopoverEl = pop;
+    setTimeout(() => {
+      document.addEventListener("click", onDocClickClosePopover, true);
+      window.addEventListener("scroll", closeProfilePopover, true);
+    }, 0);
+
+    fetch("/chat/api/profile/" + encodeURIComponent(userId))
+      .then((r) => r.json())
+      .then((d) => {
+        if (mySeq !== profilePopoverReqSeq || !profilePopoverEl) return;
+        if (!d.ok) {
+          pop.innerHTML =
+            '<div class="sc-profile-pop-err">' +
+            esc(d.error || "読み込みに失敗しました") +
+            "</div>";
+          return;
+        }
+        const statusLabel =
+          { online: "オンライン", break: "休憩中", offline: "オフライン" }[
+            d.status || "offline"
+          ] || "オフライン";
+        const statusCls =
+          { online: "pip-online", break: "pip-break", offline: "pip-offline" }[
+            d.status || "offline"
+          ] || "pip-offline";
+        pop.innerHTML =
+          '<div class="sc-profile-pop-hd">' +
+          '<div class="sc-profile-pop-av">' +
+          avatarHtml(d.name, d.photo) +
+          "</div>" +
+          '<div class="sc-profile-pop-id">' +
+          '<div class="sc-profile-pop-name">' +
+          esc(d.name || "") +
+          "</div>" +
+          '<div class="sc-profile-pop-status"><span class="sc-btn-pip ' +
+          statusCls +
+          '"></span>' +
+          statusLabel +
+          "</div>" +
+          "</div></div>" +
+          '<div class="sc-profile-pop-body">' +
+          (d.department
+            ? '<div class="sc-profile-pop-row"><i class="fa-solid fa-building"></i>' +
+              esc(d.department) +
+              (d.position ? " · " + esc(d.position) : "") +
+              "</div>"
+            : "") +
+          (d.email
+            ? '<div class="sc-profile-pop-row"><i class="fa-solid fa-envelope"></i>' +
+              esc(d.email) +
+              "</div>"
+            : "") +
+          "</div>" +
+          (String(userId) !== String(MY_ID)
+            ? '<div class="sc-profile-pop-actions"><a class="sc-profile-pop-btn" href="/chat/dm/' +
+              esc(String(userId)) +
+              '"><i class="fa-solid fa-comment"></i> メッセージを送る</a></div>'
+            : "");
+        // 位置が内容確定後にはみ出していないか再調整
+        positionPopover(pop, x, y);
+      })
+      .catch(() => {
+        if (mySeq === profilePopoverReqSeq && profilePopoverEl) {
+          pop.innerHTML =
+            '<div class="sc-profile-pop-err">読み込みに失敗しました</div>';
+        }
+      });
+  }
+
+  function positionPopover(pop, x, y) {
+    const margin = 8;
+    const rect = pop.getBoundingClientRect();
+    let left = x + 12;
+    let top = y + 12;
+    if (left + rect.width + margin > window.innerWidth) {
+      left = x - rect.width - 12;
+    }
+    if (top + rect.height + margin > window.innerHeight) {
+      top = y - rect.height - 12;
+    }
+    left = Math.max(margin, left);
+    top = Math.max(margin, top);
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+  }
+
   // ── 公開 API ──────────────────────────────────────────────
   window.chatApp = {
     send,
+    showProfilePopover,
     onInput,
     startReply,
     cancelReply,
