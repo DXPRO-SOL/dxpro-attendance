@@ -646,6 +646,7 @@ app.use("/", require("./routes/auditlog"));
 app.use("/", require("./routes/contracts"));
 app.use("/", require("./routes/ui_optimizer"));
 app.use("/", require("./routes/ai_home_settings"));
+app.use("/", require("./routes/payroll_admin"));
 
 // ── NOKORI 販売サイト ─────────────────────────────────────────
 app.use("/", require("./routes/nokori_site"));

@@ -280,7 +280,55 @@ router.get("/api/workflow/file/:fileId", requireLogin, async (req, res) => {
 });
 
 // 申請種別（稟議・休暇・残業を除外、内部契約・外部契約を追加）
-const applicationTypes = ["経費", "備品購入", "内部契約", "外部契約", "その他"];
+const applicationTypes = [
+  "経費",
+  "備品購入",
+  "内部契約",
+  "外部契約",
+  "書類発行依頼",
+  "その他",
+];
+
+// ─── 「書類発行依頼」申請種別の承認フローを自動作成（初回起動時のみ） ──────
+// 管理者（role: 'admin'）を承認者とする1ステップの簡易フローをデフォルトで用意する。
+// 既に同名テンプレートが存在する場合は何もしない。
+async function seedDocumentIssuanceFlow() {
+  try {
+    const exists = await WorkflowFlowTemplate.findOne({
+      applicationType: "書類発行依頼",
+    }).lean();
+    if (exists) return;
+    const admin = await User.findOne({ role: "admin" }).lean();
+    if (!admin) return; // 管理者未作成の場合は次回起動時に再試行
+    await WorkflowFlowTemplate.create({
+      name: "書類発行依頼 標準フロー",
+      applicationType: "書類発行依頼",
+      departmentScope: [],
+      conditions: [],
+      steps: [
+        {
+          step: 1,
+          name: "人事承認",
+          approverType: "role",
+          approverValue: "admin",
+          approvalType: "any",
+          allowDelegate: false,
+          returnToStep: 0,
+        },
+      ],
+      createdBy: admin._id,
+      isActive: true,
+    });
+    console.log("[workflow] 書類発行依頼の標準承認フローを作成しました");
+  } catch (e) {
+    console.error("[workflow] seedDocumentIssuanceFlow error:", e.message);
+  }
+}
+// サーバー起動直後（DB接続確立後）に1回だけ試行
+setTimeout(() => {
+  seedDocumentIssuanceFlow();
+}, 5000);
+
 
 // ════════════════════════════════════════════════════════════════════════════
 // 1. 画面 GET /workflow
@@ -644,6 +692,7 @@ router.get("/api/workflow/:id", requireLogin, async (req, res) => {
         a.status === "pending",
     );
     wf._isCurrentApprover = isAdmin || isCurrentApproverFlag;
+    wf._isAdmin = isAdmin;
     res.json({ ok: true, workflow: wf });
   } catch (e) {
     console.error("[workflow GET /api/workflow/:id]", e);
@@ -904,6 +953,121 @@ router.post("/api/workflow/:id/reject", requireLogin, async (req, res) => {
     errRes(res, "サーバーエラー", 500);
   }
 });
+
+// ════════════════════════════════════════════════════════════════════════════
+// 9.5. 書類発行 POST /api/workflow/:id/issue （管理者のみ）
+// 承認済みの「書類発行依頼」に対して、発行した書類ファイルをアップロードし
+// 申請者に通知する。複数ファイル添付可（在職証明書＋源泉徴収票など）。
+// ════════════════════════════════════════════════════════════════════════════
+router.post(
+  "/api/workflow/:id/issue",
+  requireLogin,
+  wfUpload.array("files", 5),
+  async (req, res) => {
+    try {
+      const uid = req.session.userId;
+      const isAdmin = req.session.isAdmin || req.session.orgRole === "admin";
+      if (!isAdmin) return errRes(res, "発行処理は管理者のみ可能です", 403);
+
+      const wf = await Workflow.findOne({
+        _id: req.params.id,
+        isDeleted: false,
+      });
+      if (!wf) return errRes(res, "申請が見つかりません", 404);
+      if (wf.status !== "approved")
+        return errRes(res, "承認済みの申請のみ発行できます");
+
+      const note = (req.body && req.body.note) || "";
+      const files = req.files || [];
+      if (!files.length && !(wf.issuance && wf.issuance.files && wf.issuance.files.length))
+        return errRes(res, "発行する書類ファイルを1つ以上選択してください");
+
+      const bucket = getWfBucket();
+      const savedFiles = [];
+      for (const file of files) {
+        const ext = path.extname(file.originalname) || "";
+        const filename =
+          Date.now() + "-" + Math.floor(Math.random() * 1e9) + ext;
+        const uploadStream = bucket.openUploadStream(filename, {
+          contentType: file.mimetype,
+        });
+        uploadStream.end(file.buffer);
+        await new Promise((resolve, reject) => {
+          uploadStream.on("finish", resolve);
+          uploadStream.on("error", reject);
+        });
+        savedFiles.push({
+          fileId: uploadStream.id,
+          filename,
+          originalName: file.originalname,
+          mimeType: file.mimetype,
+          uploadedAt: new Date(),
+        });
+      }
+
+      const actorName = await getDisplayName(uid);
+      const now = new Date();
+
+      wf.issuance = wf.issuance || {};
+      wf.issuance.issued = true;
+      wf.issuance.issuedAt = now;
+      wf.issuance.issuedBy = uid;
+      wf.issuance.issuedByName = actorName;
+      wf.issuance.note = note;
+      wf.issuance.files = [...(wf.issuance.files || []), ...savedFiles];
+
+      wf.histories.push({
+        action: "commented",
+        actedBy: uid,
+        actedByName: actorName,
+        step: wf.currentStep,
+        comment: `書類を発行しました（${savedFiles.map((f) => f.originalName).join("、")}）${note ? " 備考: " + note : ""}`,
+        actedAt: now,
+      });
+
+      await wf.save();
+
+      // 申請者へ通知・メール
+      const applicantName = await getDisplayName(wf.applicantId);
+      const email = await getEmail(wf.applicantId);
+      const appUrl = process.env.APP_URL || "";
+      await createNotification({
+        userId: wf.applicantId,
+        type: "workflow_issued",
+        title: "書類が発行されました",
+        body: `「${wf.title}」の書類が発行されました。ダウンロードできます。`,
+        link: `/workflow?open=${wf._id}`,
+        fromUserId: uid,
+        fromName: actorName,
+      });
+      if (email) {
+        sendMail({
+          to: email,
+          subject: `【NOKORIワークフロー】書類発行完了: ${wf.title}`,
+          text: `${applicantName} さん、
+
+ご依頼の書類が発行されました。
+
+─────────────────────────
+件名: ${wf.title}
+受付番号: ${wf.serialNo}
+発行書類: ${savedFiles.map((f) => f.originalName).join("、")}
+─────────────────────────
+
+以下よりダウンロードしてください。
+${appUrl}/workflow/${wf._id}
+
+NOKORIシステム`,
+        }).catch(() => {});
+      }
+
+      res.json({ ok: true, issuance: wf.issuance });
+    } catch (e) {
+      console.error("[workflow POST issue]", e);
+      errRes(res, "発行処理に失敗しました", 500);
+    }
+  },
+);
 
 // ════════════════════════════════════════════════════════════════════════════
 // 10. 履歴取得 GET /api/workflow/:id/history
@@ -1347,6 +1511,26 @@ function buildWorkflowPage(isAdmin, applicationTypes, lang) {
     </div>
 </div>
 
+<!-- 書類発行モーダル（管理者が発行済み書類をアップロード） -->
+<div class="wf-modal-bg" id="wf-issue-modal">
+    <div class="wf-modal" style="max-width:480px;">
+        <h2><i class="fa-solid fa-file-arrow-up" style="margin-right:6px;color:#7c3aed;"></i>書類を発行する</h2>
+        <div class="wf-form-group">
+            <label>発行する書類ファイル（複数可・PDF推奨）</label>
+            <input type="file" id="wf-issue-files" multiple accept=".pdf,.jpg,.jpeg,.png,.docx,.doc">
+        </div>
+        <div class="wf-form-group">
+            <label>備考（任意）</label>
+            <textarea id="wf-issue-note" placeholder="例：原本は郵送しました／再発行の場合はこちら" style="min-height:70px;"></textarea>
+        </div>
+        <div id="wf-issue-error" style="color:#dc2626;font-size:12px;margin-top:4px;"></div>
+        <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px;">
+            <button class="wf-btn" style="background:#f3f4f6;color:#374151;" onclick="wfCloseIssueModal()">キャンセル</button>
+            <button class="wf-btn" id="wf-issue-confirm-btn" style="background:#7c3aed;color:#fff;" onclick="wfDoIssue()">発行する</button>
+        </div>
+    </div>
+</div>
+
 <script>
 (function() {
     // ─── 申請種別ごとの入力フィールド定義 ──────────────────────────────────
@@ -1378,6 +1562,57 @@ function buildWorkflowPage(isAdmin, applicationTypes, lang) {
             { key: 'amount',           label: '\u91d1\u984d',           type: 'number',   placeholder: '\u4f8b\uff1a500000',                            required: false, suffix: '\u5186' },
             { key: 'contract_content', label: '\u5951\u7d04\u5185\u5bb9',       type: 'textarea', placeholder: '\u696d\u52d9\u5185\u5bb9\u3084\u6210\u679c\u7269\u306a\u3069\u3092\u8a18\u8f09\u3057\u3066\u304f\u3060\u3055\u3044', required: false },
             { key: 'esign', label: '\u96fb\u5b50\u7f72\u540d\u6709\u7121', type: 'select', options: ['\u306a\u3057', '\u3042\u308a'], required: false },
+        ],
+        // 書類発行依頼: 社員が人事・総務に対して発行してほしい証明書類を依頼する
+        '書類発行依頼': [
+            { key: 'documentType', label: '書類の種類', type: 'select', required: true, options: [
+                '在職証明書',
+                '退職証明書',
+                '雇用証明書',
+                '源泉徴収票',
+                '給与証明書',
+                '給与明細再発行',
+                '賞与証明書',
+                '退職金証明書',
+                '健康保険資格証明書',
+                '社会保険資格取得・喪失証明書',
+                '雇用保険被保険者証（再発行）',
+                '離職票',
+                '扶養控除等申告書（控え）',
+                '住民税関連証明書',
+                '年末調整関連書類',
+                '労災保険関連証明書',
+                '休職・復職証明書',
+                '出向証明書',
+                '英文在職証明書',
+                '英文給与証明書',
+                'その他（備考欄に記載）',
+            ] },
+            { key: 'purpose', label: '提出先・用途', type: 'select', required: true, options: [
+                '住宅ローン審査',
+                '自動車ローン審査',
+                '賃貸契約（入居審査）',
+                '転職先への提出',
+                '保育園・幼稚園の入園手続き',
+                'ビザ・在留資格申請',
+                '奨学金申請',
+                '確定申告',
+                '児童手当・各種行政手続き',
+                '金融機関口座開設',
+                'クレジットカード審査',
+                'その他（備考欄に記載）',
+            ] },
+            { key: 'copies', label: '必要部数', type: 'number', placeholder: '例：1', required: true },
+            { key: 'language', label: '言語', type: 'select', required: true, options: ['日本語', '英語', '日本語・英語両方'] },
+            { key: 'neededBy', label: '必要な日（希望受取日）', type: 'date', required: true },
+            { key: 'deliveryMethod', label: '受取方法', type: 'select', required: true, options: [
+                '社内で直接受け取り',
+                '郵送（自宅）',
+                '郵送（提出先へ直送）',
+                'PDFで発行（メール添付）',
+            ] },
+            { key: 'mailingAddress', label: '郵送先住所（郵送の場合のみ）', type: 'text', placeholder: '郵送を希望する場合のみ入力してください', required: false },
+            { key: 'remarks', label: '備考・特記事項', type: 'textarea', placeholder: '発行期間の指定、氏名表記の注意点など', required: false },
         ],
         '\u305d\u306e\u4ed6': [],
     };
@@ -1961,6 +2196,29 @@ function buildWorkflowPage(isAdmin, applicationTypes, lang) {
                 html += \`<li><strong>\${escHtml(ACT[h.action]||h.action)}</strong>: \${escHtml(h.actedByName)} <span style="color:#9ca3af;font-size:11px;">\${at}</span>\${h.comment ? '<br><span style="color:#6b7280;font-size:12px;">'+escHtml(h.comment)+'</span>' : ''}</li>\`;
             }
             html += '</ul></div>';
+
+            // 書類発行状況（書類発行依頼のみ）
+            if (wf.applicationType === '書類発行依頼') {
+                html += '<div class="wf-detail-section"><h3><i class="fa-solid fa-file-circle-check" style="margin-right:4px;"></i>発行状況</h3>';
+                if (wf.issuance && wf.issuance.issued) {
+                    html += '<div style="font-size:13px;color:#15803d;margin-bottom:8px;"><i class="fa-solid fa-circle-check"></i> 発行済み（' + (wf.issuance.issuedAt ? new Date(wf.issuance.issuedAt).toLocaleString('ja-JP') : '') + ' ／ 担当: ' + escHtml(wf.issuance.issuedByName || '') + '）</div>';
+                    if (wf.issuance.note) {
+                        html += '<div style="font-size:12px;color:#6b7280;margin-bottom:8px;">備考: ' + escHtml(wf.issuance.note) + '</div>';
+                    }
+                    for (const f of (wf.issuance.files || [])) {
+                        html += '<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;font-size:13px;">' +
+                            '<i class="fa-solid fa-file-pdf" style="color:#dc2626;"></i>' +
+                            '<a href="/api/workflow/file/' + escHtml(String(f.fileId)) + '" target="_blank" style="color:#2563eb;">' + escHtml(f.originalName) + '</a>' +
+                            '</div>';
+                    }
+                } else if (wf.status === 'approved') {
+                    html += '<div style="font-size:13px;color:#b45309;">承認済みです。担当者による書類発行をお待ちください。</div>';
+                } else {
+                    html += '<div style="font-size:13px;color:#9ca3af;">承認完了後に発行されます。</div>';
+                }
+                html += '</div>';
+            }
+
             content.innerHTML = html;
             currentWfData = wf;
 
@@ -1981,6 +2239,10 @@ function buildWorkflowPage(isAdmin, applicationTypes, lang) {
                 btns += \`<button class="wf-btn wf-btn-success"\${dis} style="\${opac}" onclick="if(this.disabled)return;wfOpenActionModal('approve')">\u627f\u8a8d</button>\`;
                 btns += \`<button class="wf-btn wf-btn-warn"\${dis}    style="\${opac}" onclick="if(this.disabled)return;wfOpenActionModal('return')">\u5dee\u3057\u623b\u3057</button>\`;
                 btns += \`<button class="wf-btn wf-btn-danger"\${dis}   style="\${opac}" onclick="if(this.disabled)return;wfOpenActionModal('reject')">\u5374\u4e0b</button>\`;
+            }
+            if (wf.applicationType === '書類発行依頼' && wf.status === 'approved' && wf._isAdmin) {
+                const label = (wf.issuance && wf.issuance.issued) ? '書類を追加発行' : '書類を発行する';
+                btns += \`<button class="wf-btn wf-btn-primary" style="background:#7c3aed;" onclick="wfOpenIssueModal()"><i class="fa-solid fa-file-arrow-up" style="margin-right:4px;"></i>\${label}</button>\`;
             }
             actionBtns.innerHTML = btns;
         } catch(e) {
@@ -2019,6 +2281,45 @@ function buildWorkflowPage(isAdmin, applicationTypes, lang) {
             document.getElementById('wf-detail-modal').classList.remove('open');
             wfLoadList();
         } catch(e) { alert('\u901a\u4fe1\u30a8\u30e9\u30fc\u304c\u767a\u751f\u3057\u307e\u3057\u305f'); }
+    };
+
+    // ─── 書類発行モーダル ────────────────────────────────────────────────────
+    window.wfOpenIssueModal = function() {
+        document.getElementById('wf-issue-files').value = '';
+        document.getElementById('wf-issue-note').value = '';
+        document.getElementById('wf-issue-error').textContent = '';
+        document.getElementById('wf-issue-modal').classList.add('open');
+    };
+    window.wfCloseIssueModal = function() {
+        document.getElementById('wf-issue-modal').classList.remove('open');
+    };
+    window.wfDoIssue = async function() {
+        const filesInput = document.getElementById('wf-issue-files');
+        const note = document.getElementById('wf-issue-note').value.trim();
+        const errEl = document.getElementById('wf-issue-error');
+        if (!filesInput.files.length) {
+            errEl.textContent = '発行する書類ファイルを1つ以上選択してください。';
+            return;
+        }
+        const fd = new FormData();
+        for (const f of filesInput.files) fd.append('files', f);
+        fd.append('note', note);
+        const btn = document.getElementById('wf-issue-confirm-btn');
+        btn.disabled = true;
+        btn.textContent = '発行中...';
+        try {
+            const r = await fetch('/api/workflow/' + currentWfId + '/issue', { method: 'POST', body: fd });
+            const d = await r.json();
+            if (!d.ok) { errEl.textContent = d.error || '発行に失敗しました'; btn.disabled = false; btn.textContent = '発行する'; return; }
+            wfCloseIssueModal();
+            wfOpenDetail(currentWfId);
+            wfLoadList();
+        } catch(e) {
+            errEl.textContent = '通信エラーが発生しました';
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '発行する';
+        }
     };
 
     // 初期ロード（通知リンクの ?open=:id 対応）

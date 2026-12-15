@@ -4483,9 +4483,12 @@ function generateAiAnalysis(task, overrideDueDate, lang = "ja") {
 // ─────────────────────────────────────────────────────────────
 // GET /tasks/:tool/:id - タスク詳細画面
 // ─────────────────────────────────────────────────────────────
-router.get("/tasks/:tool/:id", requireLogin, async (req, res) => {
+router.get("/tasks/:tool/:id", requireLogin, async (req, res, next) => {
   const tool = req.params.tool;
   const id = req.params.id;
+  // "github-code" 配下の専用エンドポイント（ai-usage, branches 等）は
+  // このルートより後方に個別定義されているため、ここでは横取りせず次へ渡す
+  if (tool === "github-code") return next();
   const lang = req.lang || req.session?.lang || "ja";
   const validTool = TASK_TOOLS.find((t) => t.key === tool);
   if (!validTool) return res.status(404).send("ツールが見つかりません");
@@ -5552,7 +5555,7 @@ document.addEventListener('DOMContentLoaded', function(){
         listEl.innerHTML = d.branches.map(function(b){
           var isProtected = PROTECTED.indexOf(b) !== -1;
           return '<div class="ghc-branch-item"><span>' + b + (isProtected ? '<span class="ghc-protected-tag">保護</span>' : '') + '</span>' +
-            '<button class="ghc-branch-del" ' + (isProtected ? 'disabled' : '') + ' onclick="ghcDeleteBranch(\'' + b + '\')">削除</button></div>';
+            '<button class="ghc-branch-del" ' + (isProtected ? 'disabled' : '') + ' onclick="ghcDeleteBranch(\\'' + b + '\\')">削除</button></div>';
         }).join('');
       })
       .catch(function(e){ listEl.innerHTML = '❌ ' + e.message; });
@@ -5672,7 +5675,7 @@ document.addEventListener('DOMContentLoaded', function(){
       modal.className = 'ghc-diff-modal';
       modal.innerHTML = '<div class="ghc-diff-box" style="max-width:760px">' +
         '<div class="ghc-diff-head"><strong><i class="fa-solid fa-chart-column" style="margin-right:6px"></i>AI利用状況（ユーザー別）</strong>' +
-        '<button type="button" class="ghc-close" onclick="document.getElementById(\'ghcAiUsageModal\').style.display=\'none\'">✕ 閉じる</button></div>' +
+        '<button type="button" class="ghc-close" onclick="document.getElementById(\\'ghcAiUsageModal\\').style.display=\\'none\\'">✕ 閉じる</button></div>' +
         '<div id="ghcAiUsageModalBody" style="padding:16px 20px;max-height:70vh;overflow:auto"></div></div>';
       document.body.appendChild(modal);
     }
@@ -5860,7 +5863,7 @@ document.addEventListener('DOMContentLoaded', function(){
       if (d.explain) {
         // コード変更ではなく、質問への回答や「変更不要」の説明のみを返すケース
         if (loadingEl) {
-          loadingEl.innerHTML = ghcAiEscape(d.message || '').replace(/\n/g, '<br>') + modelTag + tokenTag;
+          loadingEl.innerHTML = ghcAiEscape(d.message || '').replace(/\\n/g, '<br>') + modelTag + tokenTag;
         }
         if (typeof loadAiUsage === 'function') loadAiUsage();
         return;
@@ -5878,7 +5881,7 @@ document.addEventListener('DOMContentLoaded', function(){
       if (loadingEl) {
         loadingEl.innerHTML = '修正案ができました' + warnBadge + modelTag + tokenTag +
           '<div class="ghc-ai-msg-actions">' +
-          '<button type="button" class="ghc-ai-msg-link" onclick="ghcShowAiDiff(\'' + pid + '\')"><i class="fa-solid fa-code-compare"></i> 差分を確認して反映</button>' +
+          '<button type="button" class="ghc-ai-msg-link" onclick="ghcShowAiDiff(\\'' + pid + '\\')"><i class="fa-solid fa-code-compare"></i> 差分を確認して反映</button>' +
           '<span id="' + pid + '-status" style="font-size:11px;color:#94a3b8"></span>' +
           '</div>';
       }

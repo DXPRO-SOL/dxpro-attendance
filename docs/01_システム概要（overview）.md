@@ -21,6 +21,19 @@ NOKORI は、中小企業向けのオールインワン人事・勤怠・タス�
 | 入社前テスト      | 採用前の技術試験（言語選択式 40問）        |
 | AI チャットボット | 自然言語で勤怠・目標・評価などを照会       |
 | 通知              | リアルタイム通知 + スケジュール自動通知    |
+| タスク管理        | GitHub連携コード編集・AIコード修正・ブランチ管理 |
+| グループチャット  | DM・グループチャット・既読管理・通話連携   |
+| スケジュール      | カレンダー・予定共有・自動通知             |
+| 契約管理          | 契約書の作成・電子署名・保管               |
+| クラウドストレージ| ファイル共有・フォルダ管理（GridFS）       |
+| 残業申請          | 残業の申請・承認ワークフロー               |
+| GPS承認場所管理   | 打刻許可エリアの登録・管理                 |
+| 組織図管理        | 部署・役職構成の可視化・編集               |
+| ワークフロー      | 書類発行依頼など承認フロー全般の汎用エンジン |
+| 監査ログ          | 管理操作・ログイン履歴の記録・閲覧         |
+| UI最適化          | AIによる画面改善提案（UIアナリティクス）   |
+| 外部連携          | Slack / LINE WORKS 等との通知連携          |
+| 投票              | 社内アンケート・投票機能                   |
 
 ---
 
@@ -40,7 +53,7 @@ NOKORI は、中小企業向けのオールインワン人事・勤怠・タス�
 | **Excel出力**            | ExcelJS                                             | ^4.4.0          |
 | **ファイルアップロード** | Multer                                              | ^2.1.1          |
 | **日付処理**             | moment-timezone                                     | ^0.5.48         |
-| **Markdown変換**         | marked + sanitize-html                              | —               |
+| **Markdown変換**         | marked + sanitize-html                              | ^18.x / ^2.17.5 |
 | **フロントエンドUI**     | FontAwesome 6、Bootstrap 5（CDN）、Chart.js 4       | CDN             |
 | **SMS（予約）**          | Twilio                                              | ^5.7.1          |
 | **デプロイポート**       | 3000                                                | —               |
@@ -56,12 +69,21 @@ NOKORI は、中小企業向けのオールインワン人事・勤怠・タス�
   "express": "^5.1.0",
   "express-session": "^1.18.1",
   "html-pdf": "^3.0.1",
+  "i18next": "^26.0.6",
+  "i18next-fs-backend": "^2.6.4",
+  "mammoth": "^1.12.0",
+  "marked": "^18.4.2",
   "moment-timezone": "^0.5.48",
   "mongoose": "^8.14.2",
   "multer": "^2.1.1",
   "node-cron": "^4.2.1",
   "nodemailer": "^7.0.3",
-  "twilio": "^5.7.1"
+  "openai": "^6.34.0",
+  "sanitize-html": "^2.17.5",
+  "socket.io": "^4.8.3",
+  "socket.io-client": "^4.8.3",
+  "twilio": "^5.7.1",
+  "xlsx": "^0.18.5"
 }
 ```
 
@@ -138,8 +160,14 @@ dxpro-attendance/
 ```
 1. express / express-session 設定
 2. 静的ファイル配信: /public, /uploads
-3. 全ルートをマウント（auth → attendance → dashboard → admin → hr → leave → goals → board → pretest → rules → chatbot → skillsheet → notifications）
+3. 全ルートをマウント（31ファイル、以下の順序で require & app.use）：
+   auth → attendance → dashboard → profile → admin → hr → leave → goals →
+   board → poll → pretest → rules → chatbot → skillsheet → notifications →
+   overtime → locations → lang → integrations → organization → tasks →
+   chat → cloud → workflow → schedule → email → auditlog → contracts →
+   ui_optimizer → ai_home_settings → payroll_admin →
+   nokori_site → nokori_auth → nokori_member → nokori_admin_site
 4. createAdminUser()  ← デフォルト管理者作成（username: admin, password: admin1234）
 5. startScheduler()   ← cron スケジューラー起動
-6. app.listen(PORT)   ← デフォルト 3000
+6. app.listen(PORT)   ← デフォルト 10000（Render環境変数 PORT で上書き可）
 ```

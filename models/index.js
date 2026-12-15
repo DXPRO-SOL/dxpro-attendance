@@ -1189,6 +1189,28 @@ const WorkflowSchema = new mongoose.Schema(
       },
     ],
 
+    // 書類発行依頼（applicationType: '書類発行依頼'）の発行状況
+    issuance: {
+      issued: { type: Boolean, default: false },
+      issuedAt: { type: Date, default: null },
+      issuedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "User",
+        default: null,
+      },
+      issuedByName: { type: String, default: "" },
+      note: { type: String, default: "" },
+      files: [
+        {
+          fileId: { type: mongoose.Schema.Types.ObjectId },
+          filename: { type: String, default: "" },
+          originalName: { type: String, default: "" },
+          mimeType: { type: String, default: "" },
+          uploadedAt: { type: Date, default: Date.now },
+        },
+      ],
+    },
+
     isDeleted: { type: Boolean, default: false },
   },
   { timestamps: true },
