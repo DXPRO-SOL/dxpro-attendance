@@ -280,24 +280,33 @@
       '.sc-reactions[data-mid="' + _id + '"]',
     );
     if (!wrap) return;
+    wrap.innerHTML = buildReactionsInnerHtml(_id, reactions, stampReactions);
+  });
+
+  // ── リアクションチップHTML生成（絵文字／スタンプ共通）────────
+  function buildReactionsInnerHtml(msgId, reactions, stampReactions) {
     const emojiHtml = (reactions || [])
       .filter((r) => r.count > 0)
-      .map(
-        (r) =>
+      .map((r) => {
+        const usersAttr = esc(JSON.stringify(r.users || []));
+        return (
           '<button class="sc-react-chip' +
           (r.mine ? " mine" : "") +
           '" data-emoji="' +
           r.emoji +
+          '" data-users="' +
+          usersAttr +
           '" onclick="chatApp.toggleReact(\'' +
-          _id +
+          msgId +
           "','" +
           r.emoji +
           "',this)\">" +
           r.emoji +
           ' <span class="sc-react-n">' +
           r.count +
-          "</span></button>",
-      )
+          "</span></button>"
+        );
+      })
       .join("");
     const stampHtml = (stampReactions || [])
       .filter((r) => r.count > 0)
@@ -306,18 +315,21 @@
         const safeName = (r.stampName || "")
           .replace(/'/g, "&#39;")
           .replace(/"/g, "&quot;");
+        const usersAttr = esc(JSON.stringify(r.users || []));
         return (
           '<button class="sc-react-chip sc-react-stamp-chip' +
           (r.mine ? " mine" : "") +
           '" title="' +
           safeName +
+          '" data-users="' +
+          usersAttr +
           '" onclick="chatApp.toggleStampReact(\'' +
-          _id +
+          msgId +
           "','" +
           safeUrl +
           "','" +
           safeName +
-          '\')"><img src="' +
+          '\',this)"><img src="' +
           r.stampUrl +
           '" alt="' +
           safeName +
@@ -327,8 +339,40 @@
         );
       })
       .join("");
-    wrap.innerHTML = emojiHtml + stampHtml;
-  });
+    return emojiHtml + stampHtml;
+  }
+
+  // ── リアクションを押したユーザー一覧のポップオーバー表示 ──────
+  let _reactPopover = null;
+  function closeReactUsersPopover() {
+    if (_reactPopover) {
+      _reactPopover.remove();
+      _reactPopover = null;
+      document.removeEventListener("click", closeReactUsersPopover, true);
+    }
+  }
+  function showReactUsersPopover(btnEl, users) {
+    closeReactUsersPopover();
+    if (!btnEl || !users || !users.length) return;
+    const pop = document.createElement("div");
+    pop.className = "sc-react-users-pop";
+    pop.innerHTML =
+      '<div class="sc-react-users-title">押したユーザー</div>' +
+      users.map((n) => '<div class="sc-react-users-item">' + esc(n) + "</div>").join("");
+    document.body.appendChild(pop);
+    const rect = btnEl.getBoundingClientRect();
+    const popW = 180;
+    let left = rect.left;
+    if (left + popW > window.innerWidth - 8) left = window.innerWidth - popW - 8;
+    pop.style.position = "fixed";
+    pop.style.left = Math.max(8, left) + "px";
+    pop.style.top = rect.bottom + 4 + "px";
+    pop.style.zIndex = 9999;
+    _reactPopover = pop;
+    setTimeout(() => {
+      document.addEventListener("click", closeReactUsersPopover, true);
+    }, 0);
+  }
 
   socket.on("read_receipt", ({ msgId, count }) => {
     const badge = document.querySelector('.sc-read[data-read="' + msgId + '"]');
@@ -1213,20 +1257,68 @@
   }
 
   // ── リアクション ──────────────────────────────────────────
-  function toggleReact(msgId, emoji) {
+  function toggleReact(msgId, emoji, btnEl) {
     fetch("/api/chat/react", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ msgId, emoji }),
-    });
+    })
+      .then((r) => r.json())
+      .then((j) => {
+        if (!j || !j.ok) return;
+        const wrap = document.querySelector(
+          '.sc-reactions[data-mid="' + msgId + '"]',
+        );
+        if (wrap)
+          wrap.innerHTML = buildReactionsInnerHtml(
+            msgId,
+            j.reactions,
+            j.stampReactions,
+          );
+        const r = (j.reactions || []).find((x) => x.emoji === emoji);
+        if (r && r.users && r.users.length) {
+          const newBtn = wrap
+            ? wrap.querySelector('[data-emoji="' + emoji + '"]')
+            : null;
+          showReactUsersPopover(newBtn || btnEl, r.users);
+        } else {
+          closeReactUsersPopover();
+        }
+      })
+      .catch(() => {});
   }
 
-  function toggleStampReact(msgId, stampUrl, stampName) {
+  function toggleStampReact(msgId, stampUrl, stampName, btnEl) {
     fetch("/api/chat/stamp-react", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ msgId, stampUrl, stampName }),
-    });
+    })
+      .then((r) => r.json())
+      .then((j) => {
+        if (!j || !j.ok) return;
+        const wrap = document.querySelector(
+          '.sc-reactions[data-mid="' + msgId + '"]',
+        );
+        if (wrap)
+          wrap.innerHTML = buildReactionsInnerHtml(
+            msgId,
+            j.reactions,
+            j.stampReactions,
+          );
+        const r = (j.stampReactions || []).find(
+          (x) => x.stampUrl === stampUrl,
+        );
+        if (r && r.users && r.users.length) {
+          const newBtn = wrap
+            ? wrap.querySelector('.sc-react-stamp-chip[title="' + (stampName || "").replace(/"/g, '\\"') + '"]')
+            : null;
+          showReactUsersPopover(newBtn || btnEl, r.users);
+        } else {
+          closeReactUsersPopover();
+        }
+      })
+      .catch(() => {});
   }
 
   // ── 絵文字ピッカー ────────────────────────────────────────
@@ -2347,11 +2439,17 @@
       });
       const content = esc(m.content || "");
       const attHtml = buildAttachHtml(m.attachments || [], id);
+      const reactHtml =
+        '<div class="sc-reactions" data-mid="' +
+        id +
+        '">' +
+        buildReactionsInnerHtml(id, m.reactions || [], m.stampReactions || []) +
+        "</div>";
       html += `<div class="sc-date-div"><span>${dateStr}</span></div>`;
       html += `<div class="sc-msg" data-id="${id}" data-at="${at}">`;
       html += `<div class="sc-av sc-av-c${colorIdx}">${avatarHtml(senderName, photoForUser(m.fromUserId))}</div>`;
       html += `<div class="sc-msg-right"><div class="sc-msg-meta"><span class="sc-sender">${senderName}</span><span class="sc-ts">${timeStr}</span></div>`;
-      html += `<div class="sc-msg-text">${content}</div>${attHtml}</div></div>`;
+      html += `<div class="sc-msg-text">${content}</div>${attHtml}${reactHtml}</div></div>`;
     }
     return html;
   }

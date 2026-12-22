@@ -213,6 +213,29 @@ async function resolveMentionCandidates(roomId, toUserId, senderId) {
   return [];
 }
 
+// リアクション／スタンプを押したユーザーIDの一覧から表示名を解決する
+async function resolveUserNames(ids) {
+  const uniq = [...new Set((ids || []).map((id) => String(id)))];
+  if (!uniq.length) return {};
+  const [employees, users] = await Promise.all([
+    Employee.find({ userId: { $in: uniq } })
+      .select("userId name")
+      .lean(),
+    User.find({ _id: { $in: uniq } })
+      .select("username")
+      .lean(),
+  ]);
+  const empMap = {};
+  employees.forEach((e) => (empMap[String(e.userId)] = e.name));
+  const userMap = {};
+  users.forEach((u) => (userMap[String(u._id)] = u.username));
+  const result = {};
+  uniq.forEach((id) => {
+    result[id] = empMap[id] || userMap[id] || "不明なユーザー";
+  });
+  return result;
+}
+
 // 本文から @名前（または @全員）を抽出し、該当ユーザーIDの配列を返す
 function extractMentionedUserIds(content, candidates) {
   if (!content || !candidates || !candidates.length) return [];
@@ -850,6 +873,12 @@ router.get("/api/chat/messages", requireLogin, async (req, res) => {
     users.forEach((u) => {
       userMap[String(u._id)] = u.username;
     });
+    const reactUserIds = [];
+    messages.forEach((m) => {
+      (m.reactions || []).forEach((r) => reactUserIds.push(...r.userIds));
+      (m.stampReactions || []).forEach((r) => reactUserIds.push(...r.userIds));
+    });
+    const reactNameMap = await resolveUserNames(reactUserIds);
     const msgsWithName = messages.map((m) => ({
       ...m,
       _id: String(m._id),
@@ -858,6 +887,23 @@ router.get("/api/chat/messages", requireLogin, async (req, res) => {
       roomId: m.roomId ? String(m.roomId) : null,
       senderName:
         empMap[String(m.fromUserId)] || userMap[String(m.fromUserId)] || "不明",
+      reactions: (m.reactions || []).map((r) => ({
+        emoji: r.emoji,
+        count: r.userIds.length,
+        mine: r.userIds.some((id) => String(id) === String(myId)),
+        users: r.userIds.map(
+          (id) => reactNameMap[String(id)] || "不明なユーザー",
+        ),
+      })),
+      stampReactions: (m.stampReactions || []).map((r) => ({
+        stampUrl: r.stampUrl,
+        stampName: r.stampName,
+        count: r.userIds.length,
+        mine: r.userIds.some((id) => String(id) === String(myId)),
+        users: r.userIds.map(
+          (id) => reactNameMap[String(id)] || "不明なユーザー",
+        ),
+      })),
     }));
     res.json({
       ok: true,
@@ -1234,16 +1280,22 @@ router.post("/api/chat/react", requireLogin, async (req, res) => {
       msg.reactions.push({ emoji, userIds: [uid] });
     }
     await msg.save();
+    const allIds = [];
+    msg.reactions.forEach((r) => allIds.push(...r.userIds));
+    (msg.stampReactions || []).forEach((r) => allIds.push(...r.userIds));
+    const nameMap = await resolveUserNames(allIds);
     const reactions = msg.reactions.map((r) => ({
       emoji: r.emoji,
       count: r.userIds.length,
       mine: r.userIds.some((id) => String(id) === String(uid)),
+      users: r.userIds.map((id) => nameMap[String(id)] || "不明なユーザー"),
     }));
     const stampReactions = (msg.stampReactions || []).map((r) => ({
       stampUrl: r.stampUrl,
       stampName: r.stampName,
       count: r.userIds.length,
       mine: r.userIds.some((id) => String(id) === String(uid)),
+      users: r.userIds.map((id) => nameMap[String(id)] || "不明なユーザー"),
     }));
     const payload = { _id: String(msgId), reactions, stampReactions };
     if (msg.toUserId && global.io)
@@ -1253,7 +1305,7 @@ router.post("/api/chat/react", requireLogin, async (req, res) => {
         .emit("msg_reaction", payload);
     if (msg.roomId && global.io)
       global.io.to("r_" + String(msg.roomId)).emit("msg_reaction", payload);
-    res.json({ ok: true });
+    res.json({ ok: true, reactions, stampReactions });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -1286,16 +1338,22 @@ router.post("/api/chat/stamp-react", requireLogin, async (req, res) => {
       });
     }
     await msg.save();
+    const allIds = [];
+    msg.reactions.forEach((r) => allIds.push(...r.userIds));
+    msg.stampReactions.forEach((r) => allIds.push(...r.userIds));
+    const nameMap = await resolveUserNames(allIds);
     const reactions = msg.reactions.map((r) => ({
       emoji: r.emoji,
       count: r.userIds.length,
       mine: r.userIds.some((id) => String(id) === String(uid)),
+      users: r.userIds.map((id) => nameMap[String(id)] || "不明なユーザー"),
     }));
     const stampReactions = msg.stampReactions.map((r) => ({
       stampUrl: r.stampUrl,
       stampName: r.stampName,
       count: r.userIds.length,
       mine: r.userIds.some((id) => String(id) === String(uid)),
+      users: r.userIds.map((id) => nameMap[String(id)] || "不明なユーザー"),
     }));
     const payload = { _id: String(msgId), reactions, stampReactions };
     if (msg.toUserId && global.io)
@@ -1305,7 +1363,7 @@ router.post("/api/chat/stamp-react", requireLogin, async (req, res) => {
         .emit("msg_reaction", payload);
     if (msg.roomId && global.io)
       global.io.to("r_" + String(msg.roomId)).emit("msg_reaction", payload);
-    res.json({ ok: true });
+    res.json({ ok: true, reactions, stampReactions });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -2525,6 +2583,10 @@ function buildMessagesHtml(data) {
   }
   memberNameMap[String(myId)] = myName;
   memberPhotoMap[String(myId)] = myPhoto || "";
+  if (!isRoom && data.targetId) {
+    memberNameMap[String(data.targetId)] = data.targetName;
+    memberPhotoMap[String(data.targetId)] = data.targetPhoto || "";
+  }
   // @メンション表示用の候補名一覧（スペース無し表記のバリアントも含める）
   const baseNames = isRoom
     ? [...new Set([...Object.values(memberNameMap), "全員"])].filter(Boolean)
@@ -2676,7 +2738,7 @@ function buildMessagesHtml(data) {
         "</span></div>"
       : "";
     const attachHtml = buildAttachmentsHtml(m.attachments || [], m._id);
-    const reactHtml = buildReactHtml(m, myId);
+    const reactHtml = buildReactHtml(m, myId, memberNameMap);
     const editedBadge = m.edited
       ? '<span class="sc-edited">（編集済み）</span>'
       : "";
@@ -2883,7 +2945,10 @@ function buildAttachmentsHtml(attachments, msgId) {
   );
 }
 
-function buildReactHtml(m, myId) {
+function buildReactHtml(m, myId, nameMap) {
+  nameMap = nameMap || {};
+  const namesFor = (ids) =>
+    (ids || []).map((id) => nameMap[String(id)] || "不明なユーザー");
   const hasEmoji = m.reactions && m.reactions.length;
   const hasStamp = m.stampReactions && m.stampReactions.length;
   if (!hasEmoji && !hasStamp)
@@ -2895,11 +2960,14 @@ function buildReactHtml(m, myId) {
             (id) => String(id) === String(myId),
           );
           const count = (r.userIds || []).length;
+          const usersAttr = escHtml(JSON.stringify(namesFor(r.userIds)));
           return (
             '<button class="sc-react-chip' +
             (mine ? " mine" : "") +
             '" data-emoji="' +
             r.emoji +
+            '" data-users="' +
+            usersAttr +
             '" onclick="chatApp.toggleReact(\'' +
             m._id +
             "','" +
@@ -2924,18 +2992,21 @@ function buildReactHtml(m, myId) {
           const safeName = (r.stampName || "")
             .replace(/'/g, "&#39;")
             .replace(/"/g, "&quot;");
+          const usersAttr = escHtml(JSON.stringify(namesFor(r.userIds)));
           return (
             '<button class="sc-react-chip sc-react-stamp-chip' +
             (mine ? " mine" : "") +
             '" title="' +
             safeName +
+            '" data-users="' +
+            usersAttr +
             '" onclick="chatApp.toggleStampReact(\'' +
             m._id +
             "','" +
             safeUrl +
             "','" +
             safeName +
-            '\')"><img src="' +
+            '\',this)"><img src="' +
             r.stampUrl +
             '" alt="' +
             safeName +
@@ -3265,6 +3336,9 @@ html, body { overflow: hidden !important; }
 .sc-react-chip{display:flex;align-items:center;gap:3px;padding:2px 9px;border-radius:12px;border:1px solid var(--c-border);background:var(--c-main-surface);font-size:.78rem;cursor:pointer;transition:.15s;font-weight:500}
 .sc-react-chip:hover{background:#e0e7ff;border-color:var(--c-accent-light)}
 .sc-react-chip.mine{background:#e0e7ff;border-color:var(--c-accent);color:var(--c-accent-dark)}
+.sc-react-users-pop{background:#fff;border:1px solid var(--c-border);border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.15);padding:8px 10px;min-width:140px;max-width:220px;max-height:220px;overflow-y:auto;font-size:.78rem}
+.sc-react-users-title{font-weight:600;color:#6b7280;margin-bottom:4px;font-size:.72rem}
+.sc-react-users-item{padding:2px 0;color:var(--c-text-primary);word-break:break-word}
 .sc-react-n{font-size:.69rem;color:var(--c-text-secondary);font-weight:600}
 .sc-react-stamp-chip{padding:2px 7px}
 .sc-react-stamp-chip img{width:24px;height:24px;object-fit:contain;border-radius:4px;vertical-align:middle}
