@@ -528,7 +528,43 @@
     const el = document.getElementById("gc-participant-count");
     if (!el) return;
     const count = Object.keys(participants).length + 1; // +1 for self
-    el.textContent = count + "人が参加中";
+    if (count <= 1) {
+      el.textContent = "呼び出し中…相手の参加をお待ちください";
+    } else {
+      el.textContent = count + "人が参加中";
+    }
+  }
+
+  // ── 名簿による自己修復（mesh取りこぼし対策） ──────────────────────
+  // 「主催者には3人見えるが、他の参加者には2人しか見えない」といった
+  // 接続の取りこぼしを、サーバーから配信される正規の名簿と突き合わせて
+  // 自動的に解消する。衝突回避のため、どちらが offer を送るかは
+  // ユーザーID の文字列比較で一意に決定する（ID が小さい側が送信）。
+  let lastRoster = [];
+  function reconcileMesh() {
+    lastRoster.forEach((p) => {
+      const peerId = String(p.userId);
+      if (!peerId || peerId === String(MY_ID)) return;
+      if (!participants[peerId]) {
+        participants[peerId] = { name: p.userName || peerId };
+      }
+      const grid = document.getElementById("gc-grid");
+      if (grid && !document.getElementById("tile-" + peerId)) {
+        const tile = document.createElement("div");
+        tile.className = "gc-tile";
+        tile.id = "tile-" + peerId;
+        tile.innerHTML = makeTileHTML(peerId, p.userName || peerId);
+        grid.appendChild(tile);
+        updateGridLayout();
+      }
+      // 既に接続済み、または接続試行中であればスキップ
+      if (pcs[peerId]) return;
+      // ID が小さい側だけが offer を送る＝両者が同時に送って衝突するのを防ぐ
+      if (String(MY_ID) < peerId) {
+        sendOffer(peerId).catch(() => {});
+      }
+    });
+    updateParticipantCount();
   }
 
   // ── ページビルド ─────────────────────────────────────────────────
@@ -1109,6 +1145,12 @@
     removePeer(userId);
   });
 
+  // サーバーから配信される正規の参加者名簿 → 取りこぼしを自己修復
+  socket.on("group_call_roster", ({ roster }) => {
+    lastRoster = Array.isArray(roster) ? roster : [];
+    reconcileMesh();
+  });
+
   // ── AI議事録：他の参加者から文字起こし協力依頼を受信 ────────────
   // グループ通話の録画者が transcription_start を送ってきた場合
   socket.on("transcription_start", (data) => {
@@ -1199,6 +1241,13 @@
       userId: MY_ID,
       userName: MY_NAME,
     });
+    // 定期的に名簿を再取得し、mesh接続の取りこぼしを自己修復する
+    // （Teamsのような「全員が必ず全員と繋がる」信頼性を確保するため）
+    setInterval(() => {
+      if (ROOM_ID) {
+        socket.emit("group_call_request_roster", { roomId: ROOM_ID });
+      }
+    }, 6000);
   }
 
   // ウィンドウを閉じる前にクリーンアップ

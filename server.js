@@ -86,6 +86,8 @@ io.on("connection", (socket) => {
             .to("gcall_" + roomId)
             .emit("group_call_peer_left", { roomId, userId: uid });
           if (participants.size === 0) delete activeGroupCalls[roomId];
+          else if (typeof global.broadcastGroupCallRoster === "function")
+            global.broadcastGroupCallRoster(roomId);
           break;
         }
       }
@@ -299,6 +301,23 @@ io.on("connection", (socket) => {
       console.error("group_call_start member lookup error:", e.message);
     }
   });
+  // 現在の参加者名簿（自分含む）を部屋全員へ配信する
+  // → クライアント側はこの名簿を定期的な自己修復（reconcile）に利用し、
+  //   「主催者には3人見えるが、他の人には2人しか見えない」といった
+  //   mesh接続の取りこぼしを自動で解消できるようにする。
+  function broadcastGroupCallRoster(roomId) {
+    const rid = String(roomId);
+    const map = activeGroupCalls[rid];
+    const roster = map
+      ? Array.from(map.entries()).map(([uid, info]) => ({
+          userId: uid,
+          userName: info.userName,
+        }))
+      : [];
+    io.to("gcall_" + rid).emit("group_call_roster", { roomId: rid, roster });
+  }
+  global.broadcastGroupCallRoster = broadcastGroupCallRoster;
+
   // 参加: 新規参加者を登録し、既存参加者リストを返す + 既存参加者に通知
   socket.on("group_call_join", (data) => {
     // data: { roomId, userId, userName }
@@ -323,6 +342,8 @@ io.on("connection", (socket) => {
       userId,
       userName: data.userName || "?",
     });
+    // 全員（自分含む）に最新の名簿を配信 → 取りこぼし検知の基準にする
+    broadcastGroupCallRoster(roomId);
   });
   // 退出
   socket.on("group_call_leave", (data) => {
@@ -338,6 +359,12 @@ io.on("connection", (socket) => {
     socket
       .to("gcall_" + roomId)
       .emit("group_call_peer_left", { roomId, userId });
+    broadcastGroupCallRoster(roomId);
+  });
+  // クライアントからの名簿再取得要求（自己修復用の定期ポーリング）
+  socket.on("group_call_request_roster", (data) => {
+    if (!data || !data.roomId) return;
+    broadcastGroupCallRoster(data.roomId);
   });
   // WebRTC P2P シグナリング（特定ユーザー宛て）
   socket.on("group_call_offer", (data) => {

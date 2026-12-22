@@ -2880,14 +2880,14 @@
     }
   }
 
-  function joinGroupCall(roomId) {
+  function joinGroupCall(roomId, roomName) {
     dismissGroupCallBanner();
     try {
       localStorage.setItem(
         "dxpro_group_call_init",
         JSON.stringify({
           roomId: roomId,
-          roomName: ROOM_NAME || roomId,
+          roomName: roomName || (String(roomId) === String(ROOM_ID) ? ROOM_NAME : "") || roomId,
           myId: MY_ID,
           myName: MY_NAME,
         }),
@@ -4244,20 +4244,20 @@
   });
 
   // ── グループ通話 着信バナー ──────────────────────────────────────
-  socket.on("group_call_incoming", ({ roomId, userName, excludeUserIds }) => {
-    // グループルーム画面に居るときだけバナーを表示
-    if (MODE !== "room") return;
-    if (String(roomId) !== String(ROOM_ID)) return;
+  socket.on("group_call_incoming", ({ roomId, roomName, userName, excludeUserIds }) => {
+    // チャット画面を開いている間は、どのルームを表示中でも必ず通知する
+    // （以前は現在表示中のルームと一致する場合のみ通知しており、
+    //   別のチャットを見ている間は着信に気づけないという不具合があった）
     // スケジュールで「辞退」回答済みのユーザーには通知しない
     if (
       Array.isArray(excludeUserIds) &&
       excludeUserIds.map(String).includes(String(MY_ID))
     )
       return;
-    showGroupCallBanner(userName, roomId);
+    showGroupCallBanner(userName, roomId, roomName);
   });
 
-  function showGroupCallBanner(callerName, roomId) {
+  function showGroupCallBanner(callerName, roomId, roomName) {
     const _esc = (s) =>
       String(s || "")
         .replace(/&/g, "&amp;")
@@ -4266,6 +4266,8 @@
         .replace(/"/g, "&quot;");
     // 既存バナーを削除
     dismissGroupCallBanner();
+    // 着信音（他ページの call-listener.js と同様、ずっと見逃さないよう鳴らす）
+    if (window.CallSounds) CallSounds.startIncoming();
     const banner = document.createElement("div");
     banner.id = "group-call-banner";
     banner.style.cssText =
@@ -4280,10 +4282,14 @@
       '<div><div style="font-size:.85rem;font-weight:700">' +
       _esc(callerName) +
       " がグループ通話を開始しました</div>" +
-      '<div style="font-size:.73rem;color:#94a3b8">参加しますか？</div></div></div>' +
+      '<div style="font-size:.73rem;color:#94a3b8">' +
+      (roomName ? _esc(roomName) + " ・ " : "") +
+      "参加しますか？</div></div></div>" +
       '<div style="display:flex;gap:8px">' +
       "<button onclick=\"chatApp.joinGroupCall('" +
       String(roomId) +
+      "','" +
+      _esc(roomName || "").replace(/'/g, "\\'") +
       "')\" " +
       'style="flex:1;padding:7px;background:#6366f1;color:#fff;border:none;border-radius:8px;cursor:pointer;font-weight:600">参加する</button>' +
       '<button onclick="chatApp.dismissGroupCallBanner()" ' +
@@ -4295,6 +4301,7 @@
   }
 
   function dismissGroupCallBanner() {
+    if (window.CallSounds) CallSounds.stopIncoming();
     const b = document.getElementById("group-call-banner");
     if (b) {
       clearTimeout(b._gcBannerTimer);
