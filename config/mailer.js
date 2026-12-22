@@ -106,7 +106,7 @@ async function sendMail({ to, from, subject, text, html, attachments } = {}) {
                 } : {})
             });
             console.log('Resend: メール送信成功', to);
-            return;
+            return { provider: 'resend' };
         }
 
         // ドメイン未認証 → Resend は登録アカウントのメールにしか送れないため SMTP にフォールバック
@@ -120,7 +120,7 @@ async function sendMail({ to, from, subject, text, html, attachments } = {}) {
             sgMail.setApiKey(rawApiKey);
             await sgMail.send({ to, from: senderEmail, subject, text, html, attachments });
             console.log('SendGrid: メール送信成功', to);
-            return;
+            return { provider: 'sendgrid' };
         } catch (e) {
             console.error('SendGrid エラー:', e.message);
             throw e;
@@ -129,7 +129,7 @@ async function sendMail({ to, from, subject, text, html, attachments } = {}) {
 
     // 3) Brevo REST API（※Brevoダッシュボードでip制限を無効化が必要）
     if (useBrevoApiKey) {
-        await httpsPost('api.brevo.com', '/v3/smtp/email', {
+        const respData = await httpsPost('api.brevo.com', '/v3/smtp/email', {
             'api-key': rawApiKey,
             'accept': 'application/json'
         }, {
@@ -139,8 +139,10 @@ async function sendMail({ to, from, subject, text, html, attachments } = {}) {
             htmlContent: html || text,
             textContent: text
         });
-        console.log('Brevo REST API: メール送信成功', to);
-        return;
+        console.log('Brevo REST API: メール送信成功', to, respData);
+        let messageId = '';
+        try { messageId = JSON.parse(respData).messageId || ''; } catch (_) {}
+        return { provider: 'brevo_api', messageId };
     }
 
     // 4) SMTP フォールバック（一時的な接続断・応答遅延の場合は複数回自動リトライ）
@@ -159,8 +161,14 @@ async function sendMail({ to, from, subject, text, html, attachments } = {}) {
                 'SMTP: メール送信成功', to,
                 attempt > 1 ? `（${attempt}回目）` : '',
                 'messageId=', info && info.messageId,
+                'response=', info && info.response,
             );
-            return;
+            return {
+                provider: 'smtp',
+                messageId: (info && info.messageId) || '',
+                response: (info && info.response) || '',
+                host: process.env.SMTP_HOST || 'smtp-relay.brevo.com',
+            };
         } catch (e) {
             lastErr = e;
             const transient =

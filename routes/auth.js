@@ -1256,8 +1256,9 @@ router.post("/login", async (req, res) => {
     user.twoFactorAttempts = 0;
     await user.save();
 
+    let mailResult = null;
     try {
-      await sendMail({
+      mailResult = await sendMail({
         to: user.email,
         subject: "【NOKORI】ログイン確認コード",
         text: `ログイン確認コード: ${code}\n（有効期限：10分）\n\n心当たりがない場合はこのメールを無視してください。`,
@@ -1287,7 +1288,7 @@ router.post("/login", async (req, res) => {
     await writeAuditLog(req, {
       action: "login_2fa_sent",
       category: "auth",
-      detail: `2段階認証コードを送信しました`,
+      detail: `2段階認証コードを送信しました（送信経路: ${(mailResult && mailResult.provider) || "不明"}${mailResult && mailResult.messageId ? " / messageId=" + mailResult.messageId : ""}${mailResult && mailResult.response ? " / " + mailResult.response : ""}）`,
       userId: user._id,
       username: user.username,
     });
