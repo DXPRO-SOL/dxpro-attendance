@@ -2960,7 +2960,9 @@ function buildReactHtml(m, myId, nameMap) {
             (id) => String(id) === String(myId),
           );
           const count = (r.userIds || []).length;
-          const usersAttr = escHtml(JSON.stringify(namesFor(r.userIds)));
+          const names = namesFor(r.userIds);
+          const usersAttr = escHtml(JSON.stringify(names));
+          const titleAttr = escHtml(names.join("、"));
           return (
             '<button class="sc-react-chip' +
             (mine ? " mine" : "") +
@@ -2968,6 +2970,8 @@ function buildReactHtml(m, myId, nameMap) {
             r.emoji +
             '" data-users="' +
             usersAttr +
+            '" title="' +
+            titleAttr +
             '" onclick="chatApp.toggleReact(\'' +
             m._id +
             "','" +
@@ -2992,12 +2996,16 @@ function buildReactHtml(m, myId, nameMap) {
           const safeName = (r.stampName || "")
             .replace(/'/g, "&#39;")
             .replace(/"/g, "&quot;");
-          const usersAttr = escHtml(JSON.stringify(namesFor(r.userIds)));
+          const names = namesFor(r.userIds);
+          const usersAttr = escHtml(JSON.stringify(names));
+          const titleAttr = escHtml(
+            (r.stampName || "") + (names.length ? "：" + names.join("、") : ""),
+          );
           return (
             '<button class="sc-react-chip sc-react-stamp-chip' +
             (mine ? " mine" : "") +
             '" title="' +
-            safeName +
+            titleAttr +
             '" data-users="' +
             usersAttr +
             '" onclick="chatApp.toggleStampReact(\'' +

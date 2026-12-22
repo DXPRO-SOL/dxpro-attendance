@@ -289,6 +289,7 @@
       .filter((r) => r.count > 0)
       .map((r) => {
         const usersAttr = esc(JSON.stringify(r.users || []));
+        const titleAttr = esc((r.users || []).join("、"));
         return (
           '<button class="sc-react-chip' +
           (r.mine ? " mine" : "") +
@@ -296,6 +297,8 @@
           r.emoji +
           '" data-users="' +
           usersAttr +
+          '" title="' +
+          titleAttr +
           '" onclick="chatApp.toggleReact(\'' +
           msgId +
           "','" +
@@ -316,11 +319,15 @@
           .replace(/'/g, "&#39;")
           .replace(/"/g, "&quot;");
         const usersAttr = esc(JSON.stringify(r.users || []));
+        const titleAttr = esc(
+          (r.stampName || "") +
+            ((r.users || []).length ? "：" + (r.users || []).join("、") : ""),
+        );
         return (
           '<button class="sc-react-chip sc-react-stamp-chip' +
           (r.mine ? " mine" : "") +
           '" title="' +
-          safeName +
+          titleAttr +
           '" data-users="' +
           usersAttr +
           '" onclick="chatApp.toggleStampReact(\'' +
@@ -343,15 +350,19 @@
   }
 
   // ── リアクションを押したユーザー一覧のポップオーバー表示 ──────
+  // isHover=true: マウスを乗せている間だけ表示（トグルしない／外クリック監視なし）
+  // isHover=false(click時): 外側クリックで閉じる「固定表示」モード
   let _reactPopover = null;
+  let _reactPopoverIsHover = false;
   function closeReactUsersPopover() {
     if (_reactPopover) {
       _reactPopover.remove();
       _reactPopover = null;
       document.removeEventListener("click", closeReactUsersPopover, true);
     }
+    _reactPopoverIsHover = false;
   }
-  function showReactUsersPopover(btnEl, users) {
+  function showReactUsersPopover(btnEl, users, isHover) {
     closeReactUsersPopover();
     if (!btnEl || !users || !users.length) return;
     const pop = document.createElement("div");
@@ -369,10 +380,36 @@
     pop.style.top = rect.bottom + 4 + "px";
     pop.style.zIndex = 9999;
     _reactPopover = pop;
-    setTimeout(() => {
-      document.addEventListener("click", closeReactUsersPopover, true);
-    }, 0);
+    _reactPopoverIsHover = !!isHover;
+    if (!isHover) {
+      setTimeout(() => {
+        document.addEventListener("click", closeReactUsersPopover, true);
+      }, 0);
+    }
   }
+
+  // ── リアクションチップにマウスを乗せている間、常に押したユーザー一覧を表示 ──
+  // （クリックしなくても誰が押したか確認できるようにする）
+  document.addEventListener("mouseover", (e) => {
+    const chip = e.target.closest(".sc-react-chip");
+    if (!chip || chip._hoverActive) return;
+    let users = [];
+    try {
+      users = JSON.parse(chip.dataset.users || "[]");
+    } catch (_) {
+      users = [];
+    }
+    if (!users.length) return;
+    chip._hoverActive = true;
+    showReactUsersPopover(chip, users, true);
+  });
+  document.addEventListener("mouseout", (e) => {
+    const chip = e.target.closest(".sc-react-chip");
+    if (!chip) return;
+    if (e.relatedTarget && chip.contains(e.relatedTarget)) return;
+    chip._hoverActive = false;
+    if (_reactPopoverIsHover) closeReactUsersPopover();
+  });
 
   socket.on("read_receipt", ({ msgId, count }) => {
     const badge = document.querySelector('.sc-read[data-read="' + msgId + '"]');
