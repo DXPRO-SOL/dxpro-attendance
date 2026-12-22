@@ -319,18 +319,39 @@ io.on("connection", (socket) => {
   global.broadcastGroupCallRoster = broadcastGroupCallRoster;
 
   // 参加: 新規参加者を登録し、既存参加者リストを返す + 既存参加者に通知
-  socket.on("group_call_join", (data) => {
+  socket.on("group_call_join", async (data) => {
     // data: { roomId, userId, userName }
     if (!data || !data.roomId || !data.userId) return;
     const roomId = String(data.roomId);
     const userId = String(data.userId);
+    // クライアントから渡された表示名が空・不正（MongoDBのObjectId文字列そのもの等）な
+    // 場合は、サーバー側で Employee/User を引き直して正しい名前に補正する。
+    // （セッションに employee.name が無いアカウントだと、他の参加者の画面に
+    //   ユーザーIDがそのまま表示されてしまう不具合の対策）
+    let userName = (data.userName || "").trim();
+    const looksLikeObjectId = /^[0-9a-f]{24}$/i.test(userName);
+    if (!userName || userName === "?" || looksLikeObjectId) {
+      try {
+        const { Employee, User } = require("./models");
+        const emp = await Employee.findOne({ userId }).select("name").lean();
+        if (emp && emp.name) {
+          userName = emp.name;
+        } else {
+          const u = await User.findById(userId).select("username").lean();
+          if (u && u.username) userName = u.username;
+        }
+      } catch (e) {
+        console.error("group_call_join name resolve error:", e.message);
+      }
+      if (!userName) userName = "ゲスト";
+    }
     if (!activeGroupCalls[roomId]) activeGroupCalls[roomId] = new Map();
     const existing = Array.from(activeGroupCalls[roomId].entries()).map(
       ([uid, info]) => ({ userId: uid, userName: info.userName }),
     );
     // 自分を登録
     activeGroupCalls[roomId].set(userId, {
-      userName: data.userName || "?",
+      userName,
       socketId: socket.id,
     });
     socket.join("gcall_" + roomId);
@@ -340,7 +361,7 @@ io.on("connection", (socket) => {
     socket.to("gcall_" + roomId).emit("group_call_peer_joined", {
       roomId,
       userId,
-      userName: data.userName || "?",
+      userName,
     });
     // 全員（自分含む）に最新の名簿を配信 → 取りこぼし検知の基準にする
     broadcastGroupCallRoster(roomId);

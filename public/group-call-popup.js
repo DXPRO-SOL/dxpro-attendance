@@ -571,23 +571,24 @@
   function buildUI() {
     document.title = ROOM_NAME + " — グループ通話";
     document.body.style.cssText =
-      "margin:0;padding:0;background:#020617;color:#f1f5f9;font-family:'Inter','Segoe UI',sans-serif;overflow:hidden;height:100vh;display:flex;flex-direction:column;";
+      "margin:0;padding:0;background:#020617;color:#f1f5f9;font-family:'Inter','Segoe UI',sans-serif;overflow:hidden;height:100vh;height:100dvh;display:flex;flex-direction:column;";
     document.body.innerHTML = `
 <style>
 *{box-sizing:border-box}
-.gc-header{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;background:#0f172a;border-bottom:1px solid rgba(255,255,255,.08);flex-shrink:0}
+html,body{height:100%}
+.gc-header{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;padding-top:calc(10px + env(safe-area-inset-top));background:#0f172a;border-bottom:1px solid rgba(255,255,255,.08);flex-shrink:0}
 .gc-title{font-size:.95rem;font-weight:700;color:#f1f5f9;display:flex;align-items:center;gap:8px}
 .gc-title-icon{background:rgba(99,102,241,.25);border-radius:8px;width:32px;height:32px;display:flex;align-items:center;justify-content:center;font-size:1rem}
 .gc-title-sub{font-size:.72rem;color:#64748b;margin-top:2px}
 .gc-timer{font-size:.82rem;color:#22c55e;font-variant-numeric:tabular-nums;padding:4px 10px;background:rgba(34,197,94,.1);border-radius:20px;border:1px solid rgba(34,197,94,.25)}
 #gc-grid-wrap{flex:1;position:relative;overflow:hidden;min-height:0}
-.gc-grid{width:100%;height:100%;display:grid;gap:8px;padding:10px;overflow:hidden}
-.gc-tile{position:relative;background:#1e293b;border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center;aspect-ratio:16/9}
+.gc-grid{width:100%;height:100%;display:grid;grid-auto-rows:1fr;gap:8px;padding:10px;overflow:hidden}
+.gc-tile{position:relative;background:#1e293b;border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center;min-height:0;width:100%;height:100%}
 .gc-tile-local{border:2px solid rgba(99,102,241,.6)}
 .gc-tile-avatar{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-weight:700;background:linear-gradient(135deg,#374151,#1e293b);color:#94a3b8;padding:0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-align:center}
 .gc-tile-video{width:100%;height:100%;object-fit:cover;display:none}
 .gc-tile-name{position:absolute;bottom:6px;left:8px;font-size:.72rem;font-weight:600;color:#f1f5f9;background:rgba(0,0,0,.55);padding:2px 8px;border-radius:10px;pointer-events:none}
-.gc-controls{display:flex;justify-content:center;gap:10px;padding:12px 16px;background:#0f172a;border-top:1px solid rgba(255,255,255,.07);flex-shrink:0}
+.gc-controls{display:flex;justify-content:center;gap:10px;padding:12px 16px;padding-bottom:calc(12px + env(safe-area-inset-bottom));background:#0f172a;border-top:1px solid rgba(255,255,255,.07);flex-shrink:0}
 .gc-ctrl{width:46px;height:46px;border-radius:50%;border:none;background:rgba(255,255,255,.08);color:#e2e8f0;font-size:.95rem;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:.15s}
 .gc-ctrl:hover{background:rgba(255,255,255,.15)}
 .gc-ctrl.muted{background:#7c3aed;color:#ede9fe}
@@ -608,7 +609,7 @@
 .gc-badge{font-size:.64rem;font-weight:700;padding:2px 6px;border-radius:8px;background:rgba(0,0,0,.72);display:none;align-items:center;gap:3px}
 .gc-badge.show{display:inline-flex}.gc-badge-mute{color:#fca5a5}.gc-badge-share{color:#7dd3fc}
 #gc-rec-bar{display:none;background:rgba(220,38,38,.88);color:#fff;text-align:center;padding:3px 8px;font-size:.75rem;font-weight:700;flex-shrink:0}
-#gc-toast-container{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column-reverse;align-items:center;gap:6px;z-index:9999;pointer-events:none}
+#gc-toast-container{position:fixed;bottom:calc(80px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;flex-direction:column-reverse;align-items:center;gap:6px;z-index:9999;pointer-events:none}
 .gc-toast{background:rgba(15,23,42,.9);color:#f1f5f9;padding:7px 18px;border-radius:20px;font-size:.8rem;font-weight:600;white-space:nowrap;border-left:4px solid #22c55e;animation:gc-toast-in .25s ease;backdrop-filter:blur(6px)}
 .gc-toast.leave{border-left-color:#94a3b8}
 @keyframes gc-toast-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
